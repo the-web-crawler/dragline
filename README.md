@@ -1,0 +1,194 @@
+# Dragline
+
+Your phone and your computer, held together by a line that does not let go.
+
+Dragline links an Android phone to a Linux desktop: shared clipboard, text messages,
+calls, notifications, a trackpad and keyboard for the computer, files in both
+directions, and each device's screen on the other. It is written in Rust (the Android
+app is a thin Kotlin shell around the same Rust core) and licensed under the GNU GPL v3.0.
+
+It exists because KDE Connect drops out too often and Phone Link is Windows-only.
+Reliability is the thing it optimises for; see [How it stays connected](#how-it-stays-connected).
+
+## What it does
+
+| | Phone → computer | Computer → phone |
+|---|---|---|
+| Clipboard | Copy on the phone, paste on the computer | Copy on the computer, paste on the phone |
+| Text messages | | Read and send SMS, read MMS, from the web UI or `dragline sms` |
+| Calls | Incoming calls appear as a notification with Answer, Decline and Silence | Dial, answer and hang up; call log |
+| Notifications | Mirrored as desktop notifications with their actions and inline reply | Dismissing here dismisses there |
+| Pointer and keyboard | Trackpad with acceleration, tap, drag, two-finger scroll and right-click; full keyboard including Unicode | Tap, swipe, type and press Back/Home from the mirrored screen |
+| Files | Browse the folders the computer shares | Browse the phone's storage; resumable transfers both ways |
+| Screen | The computer's screen on the phone (H.264) | The phone's screen in the browser |
+| Also | Share links and files to the computer | Ring a lost phone, battery level, a waybar module |
+
+Every one of these is a per-device switch on the side that is being acted on. A phone
+can be allowed to send notifications but not to move the pointer, and the phone decides
+separately what the computer may do to it.
+
+## Install
+
+### Computer
+
+```sh
+cargo install --path crates/daemon     # installs the `dragline` binary
+dragline service install               # optional: start with your session (systemd user unit)
+dragline open                          # opens the web UI
+```
+
+Building needs a C++ compiler (the H.264 encoder is built from source). Without the
+service, run `dragline daemon` yourself.
+
+### Phone
+
+Download the APK from the [releases page](../../releases), or build it:
+
+```sh
+cd android && ./build-rust.sh && ./gradlew assembleRelease
+```
+
+Needs a full JDK 17 or newer (not just a JRE), the Android SDK and NDK, `cargo-ndk`, and
+the Android Rust targets. For a signed build, put `storeFile`, `storePassword`,
+`keyAlias` and `keyPassword` in `android/keystore.properties`.
+
+### Pair
+
+1. On the computer: `dragline pair` (or Devices → Show a pairing code).
+2. On the phone: tap Pair, pick the computer, type the eight digits.
+
+Pairing needs the two devices to reach each other directly once: the same network,
+Tailscale, or a USB cable (`dragline usb`).
+
+## How it stays connected
+
+Dragline separates the *session* from the *links* that carry it.
+
+- **The session survives everything.** Messages are numbered, acknowledged and kept
+  until the other side confirms them. When a link dies, whatever was in flight is sent
+  again on the next one, exactly once and in order. Wi-Fi to mobile data, a suspended
+  laptop, an app killed and restarted: the conversation continues where it was.
+- **Links form a ladder**, tried in order of quality and raced against each other:
+
+  | Rung | Path |
+  |---|---|
+  | USB | `adb reverse`, for when there is no network at all |
+  | Local network | Found by broadcast, or remembered addresses |
+  | Tailscale | Used automatically when both devices are on a tailnet; not required |
+  | Direct | Any address you add by hand (port forward, VPN, DNS name) |
+  | Relay | A small server that splices two outbound connections; it sees only ciphertext |
+
+  Both sides listen and both sides dial. A better rung replaces a worse one as soon as
+  it works, and a spare link is kept warm so losing the best one costs nothing.
+- **Dead paths are noticed quickly**: 6 s while in use, at once after the phone wakes
+  or changes network. Idle links send nothing, so the phone's radio can sleep.
+- **Android is told the truth.** The app runs a foreground service of the
+  `connectedDevice` type, asks to be exempt from battery optimisation, restarts after
+  boot and after updates, and reacts to connectivity changes instead of polling.
+
+The reliability claims are tested: `cargo test -p dragline-core` runs the two ends
+through a proxy that cuts, freezes and refuses connections, and checks that thousands
+of messages and multi-megabyte files arrive exactly once.
+
+### Relay
+
+Nothing uses a relay unless you set one. To run your own:
+
+```sh
+cargo install --path crates/relay
+dragline-relay --listen 0.0.0.0:47123 --token some-secret
+```
+
+Then add `relays = ["relay.example.org:47123#some-secret"]` to the computer's
+`config.toml` and in the phone's settings.
+
+## Security
+
+- Every link is a Noise `XX` handshake (X25519, ChaCha20-Poly1305, BLAKE2s) between
+  long-term device keys. Only paired keys are accepted; everything else is dropped
+  before any application data is read.
+- Pairing is a PAKE (SPAKE2) over the eight-digit code, bound to the handshake. A code
+  works once; a wrong guess burns it. Someone watching the network learns nothing, and
+  someone in the middle gets one guess in a hundred million.
+- Relays and network broadcasts are untrusted. The relay cannot read or alter traffic.
+- The web UI listens on `127.0.0.1` only, needs a token (handed over by `dragline open`),
+  and checks `Host` and `Origin` so other web pages cannot talk to it.
+- File access is limited to folders you list, with symlink escapes refused. By default
+  the computer shares Downloads, Documents, Pictures, Music and Videos, not your home
+  directory. Clipboard entries marked as secrets by password managers are not sent.
+- Keys and the pairing list are stored with mode 0600 under `~/.config/dragline`.
+
+Dragline has not had an independent security review.
+
+## Command line
+
+```
+dragline status            who is connected, over what
+dragline pair              show a pairing code
+dragline open              open the web UI
+dragline clip              send the clipboard now
+dragline sms NUMBER TEXT   send a text message
+dragline send FILE...      send files to the phone
+dragline ls / get          list and fetch files from the phone
+dragline ring [--stop]     make the phone ring
+dragline usb               set up the USB rung (needs adb)
+dragline waybar            JSON for a waybar custom module
+```
+
+Settings live in `~/.config/dragline/config.toml` and in the web UI.
+
+## Limits, stated plainly
+
+- **Desktop support is wlroots Wayland compositors** (sway, Hyprland, river, labwc …)
+  for clipboard, input and screen capture, because those use the `wlr-data-control`,
+  `wlr-virtual-pointer`, `virtual-keyboard` and `wlr-screencopy` protocols. On GNOME,
+  KDE Plasma and X11 the rest (messages, calls, notifications, files, phone screen)
+  works, those three do not yet. Windows and macOS are not supported.
+- **Call audio stays on the phone.** Android does not let an app route a cellular
+  call's audio over the network. Pair the phone as a Bluetooth headset source if you
+  want the computer's microphone and speakers.
+- **Sending MMS** (pictures, group replies) is not implemented; receiving is.
+- Controlling the phone needs the accessibility permission, and screen sharing needs
+  Android's consent prompt each time; both are Android rules.
+- Developed and tested on Debian 13 with sway, and an Android 14 emulator. See
+  [Testing status](#testing-status).
+
+## Layout
+
+```
+crates/core      protocol, session, ladder, pairing, relay client, file service
+crates/daemon    the `dragline` desktop daemon, CLI and web UI
+crates/relay     the optional relay server
+crates/android   JNI bridge used by the app
+android/         the Android app
+docs/PROTOCOL.md the messages the two sides exchange
+```
+
+## Testing status
+
+Nothing here has run on a physical phone yet. What has been checked:
+
+**Automated** (`cargo test`): pairing, wrong and reused codes, refusing unpaired keys,
+6000 messages delivered exactly once and in order while links are cut every 350 ms, a
+silently dead path noticed and replaced, relay fallback and climbing back to a direct
+link, delivery to a peer that restarted, and 9.5 MB files surviving link loss both ways.
+
+**By hand, Android 14 emulator against the daemon on sway**: pairing from the app;
+SMS threads, call log and file listing requested from the computer; sending a file to
+the phone; the phone's screen decoded in Chrome and tapped through; the computer's
+screen decoded on the phone; typing on the computer from the phone's keyboard.
+
+**By hand, emulator against a scripted desktop**: staying connected through Wi-Fi off,
+all networks off, airplane mode and an app crash; clipboard both ways; notification
+mirroring, dismissal and reply; receiving and sending SMS; answering and ending a call;
+file download with checksum; share-sheet upload; ring.
+
+**Not yet exercised**: real hardware and its vendor battery managers, Doze without the
+battery exemption, start at boot, the Quick Settings tile, Tailscale and relay paths
+from the app, MMS attachments, VP8 screen sharing, hardware keyboards and mice on the
+phone, behaviour with permissions refused, password-manager clipboard hints, and the
+USB rung end to end. Expect rough edges there, and please report them.
+
+## License
+
+GNU General Public License v3.0. See [LICENSE](LICENSE).

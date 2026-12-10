@@ -1,0 +1,18 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the desktop daemon and relay
+        run: cargo build --locked -p dragline -p dragline-relay
+      - name: Test
+        run: cargo test --locked -p dragline-core -p dragline -p dragline-relay

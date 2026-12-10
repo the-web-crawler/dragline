@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Dragline" parent="android:Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:windowBackground">@color/bg</item>
+    </style>
+    <style name="Dragline.Invisible" parent="android:Theme.Translucent.NoTitleBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
+    <color name="bg">#F4F5F7</color>
+    <color name="icon_bg">#12241C</color>
+    <string name="control_desc">Lets your paired desktop tap, swipe and type on this phone while you are viewing its screen there, and lets Dragline notice when you copy something so the clipboard can follow you to the desktop. Dragline does not read or store what is on your screen.</string>
+</resources>

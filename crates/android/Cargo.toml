@@ -1,0 +1,23 @@
+[package]
+name = "dragline-android"
+description = "JNI bridge: runs the Dragline core inside the Android app."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "dragline"
+crate-type = ["cdylib"]
+
+[dependencies]
+dragline-core = { path = "../core" }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+jni = "0.21"
+android_logger = "0.14"
+log = "0.4"
