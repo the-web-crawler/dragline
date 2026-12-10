@@ -80,6 +80,36 @@ pub fn classify(ip: IpAddr) -> Option<Rung> {
     }
 }
 
+/// Like [`classify`], but an address inside one of this machine's own subnets is on
+/// the local network whatever range it is in (campus and office networks often hand
+/// out public addresses).
+pub fn classify_here(ip: IpAddr) -> Option<Rung> {
+    let rung = classify(ip)?;
+    if rung != Rung::Public {
+        return Some(rung);
+    }
+    if let (IpAddr::V4(v4), Ok(ifs)) = (ip, if_addrs::get_if_addrs()) {
+        for i in ifs {
+            if i.is_loopback() || ignored_iface(&i.name) {
+                continue;
+            }
+            if let if_addrs::IfAddr::V4(a) = &i.addr {
+                let mask = u32::from(a.netmask);
+                // A /32 or a default-route-sized mask says nothing about neighbours.
+                if mask != 0 && mask != u32::MAX && mask.leading_ones() >= 16 && (u32::from(a.ip) & mask) == (u32::from(v4) & mask) {
+                    return Some(Rung::Lan);
+                }
+            }
+        }
+    }
+    Some(rung)
+}
+
+/// `::ffff:1.2.3.4` and `1.2.3.4` are the same place; use the short form.
+pub fn canonical(addr: SocketAddr) -> SocketAddr {
+    SocketAddr::new(addr.ip().to_canonical(), addr.port())
+}
+
 /// Interfaces that never lead to another device of ours.
 fn ignored_iface(name: &str) -> bool {
     ["docker", "veth", "br-", "virbr", "podman", "cni", "lxc", "vmnet", "vboxnet", "dummy", "rmnet_ims"]

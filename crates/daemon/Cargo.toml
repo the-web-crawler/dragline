@@ -1,0 +1,35 @@
+[package]
+name = "dragline"
+description = "Dragline desktop daemon and command-line tool."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "dragline"
+path = "src/main.rs"
+
+[dependencies]
+dragline-core = { path = "../core" }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+rand.workspace = true
+hex.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio-stream = "0.1"
+axum = { version = "0.8", features = ["ws", "macros"] }
+toml = "0.8"
+clap = { version = "4", features = ["derive"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+openh264 = "0.6"
+libc = "0.2"
+futures-util = "0.3"

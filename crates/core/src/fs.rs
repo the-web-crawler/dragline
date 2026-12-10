@@ -221,7 +221,7 @@ fn set_mtime(path: &Path, secs: u64) -> std::io::Result<()> {
 const STALL_LIMIT: Duration = Duration::from_secs(600);
 
 /// One request, retried across reconnects until `STALL_LIMIT` passes without progress.
-async fn steady(peer: &Peer, msg: &Msg, bulk: bool) -> Result<Msg> {
+pub async fn steady(peer: &Peer, msg: &Msg, bulk: bool) -> Result<Msg> {
     let started = std::time::Instant::now();
     loop {
         let r = if bulk { peer.request_bulk(msg.clone(), Duration::from_secs(30)).await } else { peer.request(msg.clone(), Duration::from_secs(30)).await };

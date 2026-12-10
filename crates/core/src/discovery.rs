@@ -120,7 +120,7 @@ impl Discovery {
                     if b.id == me.id || b.id.len() > 64 || b.name.len() > 128 {
                         continue;
                     }
-                    let addr = SocketAddr::new(from.ip(), b.port);
+                    let addr = SocketAddr::new(from.ip().to_canonical(), b.port);
                     let id = b.id.clone();
                     let mut g = this.seen.lock().unwrap();
                     if g.len() > 256 {

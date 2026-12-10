@@ -1,6 +1,6 @@
 //! The ladder: every way this device might reach a peer, best first.
 
-use crate::net::{classify, Rung};
+use crate::net::{classify_here as classify, Rung};
 use crate::store::PeerRecord;
 use std::net::{IpAddr, SocketAddr};
 

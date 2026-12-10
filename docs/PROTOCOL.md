@@ -1,0 +1,105 @@
+# Dragline protocol
+
+Two layers. The **link/session layer** (framing, encryption, acknowledgement, resumption,
+the ladder) lives entirely in `crates/core` and is described in the module docs there. This
+file is the **application layer**: the messages the desktop and the phone exchange once a
+session is up.
+
+A message is a JSON object (the *head*) plus an optional binary *blob*. The head always has
+`t`, the message type. A request carries `id`; its reply has `t` = `<t>.ok` or `<t>.err`,
+echoes the id in `re`, and an error reply has `err` (a short word: `denied`, `unsupported`,
+`permission`, `fs`, `failed`) and `detail` (a sentence for people). Receivers ignore types and
+fields they do not know.
+
+Each message travels in one of four classes:
+
+| Class | Meaning |
+|---|---|
+| reliable | queued, acknowledged, replayed after reconnect. May carry a TTL after which an unsent message is dropped. |
+| fast | small, sent only if a link is up right now (pointer motion). |
+| media | video frames; dropped whole if the link is backed up. |
+| bulk | file data; waits for room, lowest priority, dropped if the link dies (the requester retries). |
+
+"D→P" means desktop to phone. Times are Unix milliseconds unless said otherwise.
+
+## Both directions
+
+| `t` | Class | Fields | Notes |
+|---|---|---|---|
+| `info` | reliable | `name`, `kind`, `version`, `os`, `features: [string]`, phone adds `battery`, `charging`, `sims: [{id, name}]`, `perms: {feature: "ok"\|"off"\|"needs-permission"}` | Sent by each side whenever a session comes up, and again when any of it changes. |
+| `clip.set` | reliable, TTL 60 s | `text` | The sender's clipboard changed. Receiver sets its clipboard and must not echo it back. |
+| `fs.list` | request | `path` | Reply: `path`, `writable`, `entries: [{name, dir, size, mtime}]`. `/` lists the shared roots. |
+| `fs.stat` | request | `path` | Reply: `dir`, `size`, `mtime`. |
+| `fs.read` | request | `path`, `off`, `len` (≤ 1 MiB) | Reply (bulk): `off`, `size`, `mtime`, `eof`; blob = the bytes. |
+| `fs.write` | request (bulk) | `path`, `off`, `last`, `mtime`; blob | Written to a `.dragline-part` file, renamed into place on `last`. Reply: `off` (next offset). |
+| `fs.mkdir` `fs.remove` `fs.rename` | request | `path` (+ `to`) | |
+
+## Phone → desktop
+
+| `t` | Class | Fields |
+|---|---|---|
+| `battery` | reliable, TTL 60 s | `level` (0–100), `charging` |
+| `notif.sync` | reliable | `keys: [string]`: every notification currently showing. The desktop drops any it has that are not listed. Sent when a session comes up, followed by a `notif.post` for each. |
+| `notif.post` | reliable | `key`, `pkg`, `app`, `title`, `text`, `time`, `silent`, `ongoing`, `actions: [{title, reply}]`; blob = optional PNG (the large icon: a contact photo, album art) |
+| `notif.remove` | reliable | `key` |
+| `sms.event` | reliable | `message` (same shape as in `sms.messages`): a message arrived or one of ours changed state |
+| `sms.status` | reliable | `cid`, `status` (`sent`\|`failed`\|`delivered`), `error` |
+| `call.state` | reliable | `state` (`idle`\|`ringing`\|`active`), `number`, `name` |
+| `share` | reliable | `url` or `text`: the user shared something to the desktop |
+| `in.move` | fast | `dx`, `dy` (desktop pixels, float) |
+| `in.abs` | fast | `x`, `y` (0–1 within the output being cast) |
+| `in.scroll` | fast | `dx`, `dy` (wheel notches, float; `dy` > 0 scrolls down) |
+| `in.btn` | reliable, TTL 3 s | `b` (0 left, 1 right, 2 middle), `down` |
+| `in.key` | reliable, TTL 3 s | `code` (Linux evdev key code), `down` |
+| `in.text` | reliable, TTL 5 s | `text`: typed as Unicode regardless of layout |
+
+Requests the phone makes: `screen.start`, `screen.stop`, `screen.key` (below), with the
+desktop as the source.
+
+## Desktop → phone
+
+| `t` | Class | Fields |
+|---|---|---|
+| `notif.dismiss` | reliable | `key` |
+| `notif.action` | reliable, TTL 60 s | `key`, `index`, `text` (for reply actions) |
+| `notif.icon` | request | `pkg`. Reply blob = the app's icon, PNG. |
+| `sms.threads` | request | `limit`. Reply: `threads: [{id, addrs: [string], names: [string], snippet, date, read, count}]` newest first |
+| `sms.messages` | request | `thread`, `before` (date, optional), `limit`. Reply: `messages: [{id, kind: "sms"\|"mms", thread, from, out, body, date, read, status, parts: [{id, mime, name}]}]` oldest first |
+| `sms.send` | request, TTL 120 s | `to: [string]`, `body`, `cid` (client id; the phone ignores a `cid` it has already handled), `sim` (optional). Reply means "handed to the radio"; the result follows as `sms.status`. |
+| `sms.part` | request | `id`. Reply (bulk) blob = the MMS attachment; `mime`. |
+| `contacts.list` | request | Reply: `contacts: [{name, numbers: [string]}]` |
+| `call.log` | request | `limit`. Reply: `calls: [{number, name, type: "in"\|"out"\|"missed"\|"rejected", date, duration}]` |
+| `call.dial` | request | `number` |
+| `call.answer` `call.end` `call.silence` | request | |
+| `ring` | reliable, TTL 30 s | `on` |
+| `pin.tap` | reliable, TTL 3 s | `x`, `y` (0–1) |
+| `pin.swipe` | reliable, TTL 3 s | `pts: [[x, y, ms], …]`: a path with times from its start; a long press is a path that stays put |
+| `pin.key` | reliable, TTL 3 s | `k`: `back`, `home`, `recents`, `notifications`, `quick`, `lock`, `enter`, `backspace`, `power` |
+| `pin.text` | reliable, TTL 5 s | `text` |
+
+## Screen casting (either direction)
+
+The viewer sends requests to the source.
+
+| `t` | Class | Fields |
+|---|---|---|
+| `screen.start` | request (60 s) | `max` (longest side, px), `fps`, `codecs: ["avc", "vp8"]` in order of preference, `output` (desktop source only). Reply: `w`, `h`, `codec`, `outputs: [string]`. A phone answers only after the user has approved the capture on the phone. |
+| `screen.key` | fast | Ask for a keyframe (the viewer lost frames). |
+| `screen.stop` | reliable | |
+| `v` | media | source → viewer. `k` (keyframe), `ts` (µs); blob = one access unit (H.264 Annex B, or a VP8 frame). The first frame and every keyframe carry the parameter sets in-band. |
+| `screen.info` | reliable | source → viewer: `w`, `h` changed (rotation), or `stopped: true`. |
+
+## What each side lets the other do
+
+Every feature is checked on the device that performs it, against that device's own switch for
+that peer, and on Android against the system permission as well. A refused request gets
+`err: "denied"` (switched off in Dragline) or `err: "permission"` (Android has not granted it).
+
+Desktop switches: `clipboard`, `notifications`, `files`, `input`, `screen`, `open`.
+Phone switches: `clipboard`, `notifications`, `sms`, `calls`, `contacts`, `files`, `screen`, `control`, `ring`.
+
+## Errors without a request
+
+| `t` | Direction | Fields | Meaning |
+|---|---|---|---|
+| `error` | desktop → phone | `about` (feature, e.g. `input`), `detail` | Something the phone asked for with a one-way message could not be done, for instance pointer control on a desktop without the needed Wayland protocols. Shown to the user; no reply. |

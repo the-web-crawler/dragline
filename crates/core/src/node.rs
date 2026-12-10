@@ -179,7 +179,7 @@ impl Node {
                             let Ok(permit) = inner.handshakes.clone().try_acquire_owned() else { continue };
                             let node = Node { inner: inner.clone() };
                             tokio::spawn(async move {
-                                let r = tokio::time::timeout(Duration::from_secs(15), node.accept(Box::new(stream), from.to_string(), false)).await;
+                                let r = tokio::time::timeout(Duration::from_secs(15), node.accept(Box::new(stream), net::canonical(from).to_string(), false)).await;
                                 if let Ok(Err(e)) = r {
                                     tracing::debug!("incoming {from}: {e:#}");
                                 }
