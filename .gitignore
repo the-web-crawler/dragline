@@ -1,0 +1,11 @@
+/target
+**/build/
+.gradle/
+local.properties
+*.jks
+*.keystore
+keystore.properties
+android/app/src/main/jniLibs/
+.idea/
+*.iml
+.kotlin/

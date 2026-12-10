@@ -1,0 +1,27 @@
+[package]
+name = "dragline-core"
+description = "Dragline's shared core: encrypted links, the session that survives them, the transport ladder, pairing, discovery and file service."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+rand.workspace = true
+hex.workspace = true
+snow = "0.9"
+spake2 = "0.4"
+sha2 = "0.10"
+subtle = "2"
+socket2 = { version = "0.5", features = ["all"] }
+if-addrs = "0.13"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util"] }
+tempfile = "3"
