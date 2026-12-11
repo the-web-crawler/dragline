@@ -1,0 +1,85 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<link rel="stylesheet" href="xterm.css">
+<style>
+  html, body { margin: 0; height: 100%; background: #0e1116; overflow: hidden; }
+  #t { position: absolute; top: 0; bottom: 0; left: 6px; right: 2px; }
+</style>
+</head>
+<body>
+<div id="t"></div>
+<script src="xterm.js"></script>
+<script src="addon-fit.js"></script>
+<script>
+// The terminal screen. Android (TermActivity) carries bytes to and from the computer:
+//   Android.ready(cols, rows)   the screen is laid out
+//   Android.input(base64)       keys for the shell
+//   Android.size(cols, rows)    the screen changed size
+//   Android.ack(n)              output up to byte n has been drawn
+//   out(base64, n), ended(text), key(name), mod(name, on), paste(base64), zoom(step)
+const term = new Terminal({
+  cursorBlink: true, fontSize: 13, fontFamily: "monospace", scrollback: 5000, allowProposedApi: false,
+  theme: { background: "#0e1116", foreground: "#e9ecf1", cursor: "#7cc4a4", selectionBackground: "#3a4a5a" },
+});
+const fit = new FitAddon.FitAddon();
+term.loadAddon(fit);
+term.open(document.getElementById("t"));
+
+const enc = new TextEncoder();
+function b64(bytes) { let s = ""; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(s); }
+function unb64(s) { const b = atob(s); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
+function send(str) { Android.input(b64(enc.encode(str))); }
+
+// Ctrl and Alt from the key row apply to the next key typed, then let go.
+const mods = { ctrl: false, alt: false };
+function withMods(d) {
+  if (!mods.ctrl && !mods.alt) return d;
+  let out = d;
+  if (mods.ctrl && d.length === 1) {
+    const c = d.toUpperCase().charCodeAt(0);
+    if (c >= 0x40 && c <= 0x5f) out = String.fromCharCode(c & 0x1f);
+    else if (d === " ") out = "\x00";
+    else if (d === "?") out = "\x7f";
+  }
+  if (mods.alt) out = "\x1b" + out;
+  mods.ctrl = mods.alt = false;
+  Android.mods(false, false);
+  return out;
+}
+term.onData((d) => send(withMods(d)));
+term.onBinary((d) => { const u = new Uint8Array(d.length); for (let i = 0; i < d.length; i++) u[i] = d.charCodeAt(i) & 255; Android.input(b64(u)); });
+term.onResize(({ cols, rows }) => Android.size(cols, rows));
+
+function mod(name, on) { mods[name] = on; }
+function key(name) {
+  const app = term.modes.applicationCursorKeysMode;
+  const arrows = { up: "A", down: "B", right: "C", left: "D", home: "H", end: "F" };
+  let s = { esc: "\x1b", tab: "\t", pgup: "\x1b[5~", pgdn: "\x1b[6~" }[name];
+  if (arrows[name]) s = (app ? "\x1bO" : "\x1b[") + arrows[name];
+  if (s === undefined) s = name;
+  send(withMods(s));
+  term.focus();
+}
+function paste(b) { term.paste(new TextDecoder().decode(unb64(b))); }
+function zoom(step) { term.options.fontSize = Math.max(8, Math.min(28, term.options.fontSize + step)); fit.fit(); }
+
+// Tell the computer what has been drawn, a few times a second at most.
+let drawn = 0, told = 0, timer = null;
+function out(b, n) {
+  term.write(unb64(b), () => {
+    drawn = n;
+    if (!timer) timer = setTimeout(() => { timer = null; if (drawn !== told) { told = drawn; Android.ack(drawn); } }, 120);
+  });
+}
+function ended(text) { term.write("\r\n\x1b[0;2m" + text + "\x1b[0m\r\n"); term.options.cursorBlink = false; term.options.disableStdin = true; }
+function note(text) { term.write("\x1b[0;2m" + text + "\x1b[0m\r\n"); }
+
+let settle = null;
+window.addEventListener("resize", () => { clearTimeout(settle); settle = setTimeout(() => fit.fit(), 60); });
+requestAnimationFrame(() => { fit.fit(); term.focus(); Android.ready(term.cols, term.rows); });
+</script>
+</body>
+</html>

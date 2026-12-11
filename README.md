@@ -21,6 +21,7 @@ Reliability is the thing it optimises for; see [How it stays connected](#how-it-
 | Notifications | Mirrored as desktop notifications with their actions and inline reply; dismissing here dismisses there | The computer's notifications on the phone (off until you switch it on) |
 | Pointer and keyboard | Trackpad with acceleration, tap, drag, two-finger scroll and right-click; full keyboard including Unicode | Tap, swipe, type and press Back/Home from the mirrored screen |
 | Files | Browse the folders the computer shares | Browse the phone's storage; resumable transfers both ways |
+| Terminal | A terminal on the computer, from the phone (off until you switch it on, on the computer) | |
 | Screen | The computer's screen on the phone (H.264) | The phone's screen, with the sound of its apps, in Dragline's window |
 | Also | Share links and files to the computer | Send links to the phone, ring a lost phone, battery level, a tray icon, a waybar module |
 
@@ -37,6 +38,7 @@ with a switch per direction:
 | Screen | the phone views the computer | the computer views the phone |
 | Control | touchpad and keyboard | tap and type on the phone |
 | Links | ✓ | ✓ |
+| Terminal | ✓ (off by default) | |
 | Text messages, calls, contacts, changing contacts, ring | | ✓ |
 
 A direction works only when the sending device is set to send and the receiving
@@ -158,6 +160,12 @@ Then add `relays = ["relay.example.org:47123#some-secret"]` to the computer's
   address, as it would see the phone's. The fetch is refused for anything but public
   web addresses (never this machine, your network or your tailnet), reads only the
   page's title, description and picture, and can be switched off under Devices.
+- The terminal is a shell as you: whoever holds the unlocked phone can do anything your
+  account can. It is therefore off for every phone until you switch it on for that phone
+  on the computer (Devices → Terminal); the phone cannot switch it on. Each terminal
+  opened is announced by a notification on the computer, the Devices page shows how
+  many are open, and switching it off closes them at once. A terminal nobody has used
+  or kept on screen for 30 minutes is closed.
 - Changing contacts has its own switch on both devices and its own Android permission,
   separate from reading them.
 - Keys and the pairing list are stored with mode 0600 under `~/.config/dragline`.
@@ -198,10 +206,20 @@ Settings live in `~/.config/dragline/config.toml` and in the web UI.
   sound is not sent to the phone.
 - **A locked phone cannot be mirrored.** Android stops or blanks the capture; Dragline's
   window says so and offers to start again.
-- **Sending MMS** (pictures, group replies) is not implemented; receiving is.
+- **Sending MMS** (pictures, group replies) is not implemented; receiving is. Group
+  chats (MMS and RCS) can be read; they are named after the people who have written in
+  them recently, because Android does not give other apps a group's title or full
+  member list.
+- **RCS** messages show only as far as the phone's messaging app copies them into
+  Android's shared message store. Google Messages does that on the phones tried, but
+  the copy can lag behind the app.
+- **One computer and one or more phones.** A phone can pair with several computers and
+  a computer with several phones, each pair with its own switches, but the devices of
+  a pair are always a computer and a phone: two computers or two phones cannot pair
+  yet, and nothing is passed along from one paired device to another.
 - Controlling the phone needs the accessibility permission, and screen sharing needs
   Android's consent prompt each time; both are Android rules.
-- Developed and tested on Debian 13 with sway, and an Android 14 emulator. See
+- Developed and tested on Debian 13 with sway, a Pixel 10a and an Android 14 emulator. See
   [Testing status](#testing-status).
 
 ## Layout
@@ -211,13 +229,14 @@ crates/core      protocol, session, ladder, pairing, relay client, file service
 crates/daemon    the `dragline` desktop daemon, CLI and web UI
 crates/relay     the optional relay server
 crates/android   JNI bridge used by the app
-android/         the Android app
+android/         the Android app (its terminal screen is xterm.js, MIT, in assets/term)
 docs/PROTOCOL.md the messages the two sides exchange
 ```
 
 ## Testing status
 
-Nothing here has run on a physical phone yet. What has been checked:
+In daily use between one Debian 13 (sway) computer and one Pixel 10a, over the local
+network, Tailscale, USB tethering and the USB rung (`dragline usb`). What has been checked:
 
 **Automated** (`cargo test`): pairing, wrong and reused codes, refusing unpaired keys,
 6000 messages delivered exactly once and in order while links are cut every 350 ms, a
@@ -234,12 +253,20 @@ all networks off, airplane mode and an app crash; clipboard both ways; notificat
 mirroring, dismissal and reply; receiving and sending SMS; answering and ending a call;
 file download with checksum; share-sheet upload; ring.
 
+**By hand, real phone**: MMS and RCS pictures (JPEG, PNG, and HEIC converted to JPEG)
+fetched from the phone; group chats named from their members.
+
+**By hand, emulator against the daemon**: the terminal: refused while switched off,
+a login shell once switched on, Tab, arrows, Ctrl and Alt from the key row, a
+full-screen program, 300 000 lines of output, and the shell ending the moment the
+switch is turned off on the computer.
+
 **Not yet exercised**: real hardware and its vendor battery managers, Doze without the
 battery exemption, start at boot, the Quick Settings tile, Tailscale and relay paths
-from the app, MMS attachments and contact photos from a real phone (checked against a scripted
+from the app, contact photos from a real phone (checked against a scripted
 phone only), VP8 screen sharing, hardware keyboards and mice on the
-phone, behaviour with permissions refused, password-manager clipboard hints, and the
-USB rung end to end. Expect rough edges there, and please report them.
+phone, behaviour with permissions refused, password-manager clipboard hints, and
+typing into the terminal through an on-screen keyboard's word suggestions. Expect rough edges there, and please report them.
 
 ## License
 

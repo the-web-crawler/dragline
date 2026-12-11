@@ -20,7 +20,7 @@ object Core {
 
     external fun start(dir: String, name: String, callback: Callback): Boolean
     external fun call(json: String): String
-    /** 0 sent or queued, 1 not connected, 2 link busy (dropped), 3 other failure, negative = bad arguments. */
+    /** 0 sent or queued, 1 not connected, 2 link busy (dropped), 3 other failure, negative = bad arguments. [BULK] blocks until everything is on its way. */
     external fun send(peer: String, cls: Int, ttl: Int, head: String, blob: ByteArray?): Int
     /** The reply encoded as `[u32 head_len][head][blob]`, or null on timeout/disconnect. */
     external fun request(peer: String, head: String, blob: ByteArray?, timeoutMs: Int, bulk: Boolean): ByteArray?

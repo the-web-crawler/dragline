@@ -52,6 +52,17 @@ Each message travels in one of four classes:
 | `in.btn` | reliable, TTL 3 s | `b` (0 left, 1 right, 2 middle), `down` |
 | `in.key` | reliable, TTL 3 s | `code` (Linux evdev key code), `down` |
 | `in.text` | reliable, TTL 5 s | `text`: typed as Unicode regardless of layout |
+| `term.open` | request | `cols`, `rows`. Starts a login shell on a pseudo-terminal. Reply: `term` (its number). `err: "denied"` unless the computer's `allow.terminal` is on for this phone. |
+| `term.in` | reliable | `term`; blob = bytes typed |
+| `term.size` | reliable | `term`, `cols`, `rows` |
+| `term.ack` | reliable, TTL 60 s | `term`, `n`: output up to byte `n` has been drawn. The computer stops reading the shell while more than 1 MiB is unacknowledged. |
+| `term.keep` | reliable, TTL 60 s | `terms: [number]`: still wanted. Sent every 30 s while a terminal is on screen; one not used or kept for 30 minutes is closed. |
+| `term.close` | reliable | `term`: end the shell |
+
+The computer answers with `term.out` (reliable; `term`, `n` = bytes sent so far
+including this blob; blob = output) and, once, `term.end` (`term`, and `code` when the
+shell exited by itself or `why` when the computer ended it). A message about a terminal
+the computer does not have gets a `term.end` back.
 
 Requests the phone makes: `screen.start`, `screen.stop`, `screen.key` (below), with the
 desktop as the source.
@@ -63,10 +74,10 @@ desktop as the source.
 | `notif.dismiss` | reliable | `key` |
 | `notif.action` | reliable, TTL 60 s | `key`, `index`, `text` (for reply actions) |
 | `notif.icon` | request | `pkg`. Reply blob = the app's icon, PNG. |
-| `sms.threads` | request | `limit`. Reply: `threads: [{id, addrs: [string], names: [string], snippet, date, read, count}]` newest first |
+| `sms.threads` | request | `limit`. Reply: `threads: [{id, addrs: [string], names: [string], snippet, date, read, count}]` newest first. A group chat whose only address is its own identifier (`…@rcs.google.com`) also has `group: true`, `members: [string]` (numbers of those who wrote in it recently) and `memberNames`. |
 | `sms.messages` | request | `thread`, `before` (date, optional), `limit`. Reply: `messages: [{id, kind: "sms"\|"mms", thread, from, out, body, date, read, status, parts: [{id, mime, name}]}]` oldest first |
 | `sms.send` | request, TTL 120 s | `to: [string]`, `body`, `cid` (client id; the phone ignores a `cid` it has already handled), `sim` (optional). Reply means "handed to the radio"; the result follows as `sms.status`. |
-| `sms.part` | request | `part` (a part's `id` from `sms.messages`). Reply (bulk) blob = the MMS attachment; `mime`. |
+| `sms.part` | request | `part` (a part's `id` from `sms.messages`). Reply (bulk) blob = the MMS attachment; `mime`. HEIC and HEIF pictures are converted to JPEG. |
 | `contacts.list` | request | Reply: `contacts: [{id, name, starred, photo, numbers: [string], phones: [{number, type, custom, label}], emails: [{address, type, custom, label}]}]` and `editable` (changes would be accepted). `photo` is empty, or a token that changes when the photo does. `type` is Android's number for the kind (mobile, home, work…), `custom` its text when the kind is a custom one, `label` either of them in words. |
 | `contacts.photo` | request | `contact`, `big` (optional: full size instead of thumbnail). Reply (bulk) blob = the photo; `mime`. |
 | `contacts.save` | request | `contact` (omit to create), `name`, `phones: [{number, type, custom}]`, `emails: [{address, type, custom}]`. Numbers and addresses replace the contact's existing ones. Reply: `contact`. |
@@ -100,7 +111,7 @@ Every feature is checked on the device that performs it, against that device's o
 that peer, and on Android against the system permission as well. A refused request gets
 `err: "denied"` (switched off in Dragline) or `err: "permission"` (Android has not granted it).
 
-Desktop switches: `clipboard`, `notifications`, `files`, `input`, `screen`, `open`.
+Desktop switches: `clipboard`, `notifications`, `files`, `input`, `screen`, `open`, `terminal` (default **off**).
 Phone switches: `clipboard`, `notifications`, `sms`, `calls`, `contacts`, `contactedit`, `files`, `screen`, `control`, `ring`.
 
 ## Errors without a request
@@ -127,6 +138,7 @@ sends `info` again whenever one changes, so both UIs can say "off on the other d
 | Screen | phone `send.screen` (view the computer), computer `allow.screen` | computer `send.screen` (view the phone), phone `allow.screen` |
 | Control | phone `send.input` (touchpad, keyboard), computer `allow.input` | computer `send.control` (tap, type), phone `allow.control` |
 | Links and shared files | phone `send.open`, computer `allow.open` | computer `send.open`, phone `allow.open` |
+| Terminal | phone `send.terminal`, computer `allow.terminal` (default **off**) | |
 | Text messages | | computer `send.sms`, phone `allow.sms` |
 | Calls | | computer `send.calls`, phone `allow.calls` |
 | Contacts | | computer `send.contacts`, phone `allow.contacts` |

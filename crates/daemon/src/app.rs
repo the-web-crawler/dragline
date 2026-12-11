@@ -60,6 +60,8 @@ pub struct App {
     opened: Mutex<HashMap<String, std::time::Instant>>,
     /// How many Dragline windows are on screen right now.
     pub visible: std::sync::atomic::AtomicUsize,
+    /// Shells that phones have open here.
+    pub terms: Arc<crate::term::Terms>,
 }
 
 /// Requests whose last answer is worth showing at once while a fresh one is fetched.
@@ -73,7 +75,7 @@ pub fn cacheable(msg: &Value) -> bool {
 }
 
 /// What a phone may be allowed to do here (this computer's `allow` halves).
-pub const FEATURES: [&str; 6] = ["clipboard", "notifications", "files", "input", "screen", "open"];
+pub const FEATURES: [&str; 7] = ["clipboard", "notifications", "files", "input", "screen", "open", "terminal"];
 /// What this computer may do towards a phone (its `send` halves).
 pub const SENDS: [&str; 11] = ["clipboard", "notifications", "files", "screen", "control", "open", "sms", "calls", "contacts", "contactedit", "ring"];
 
@@ -124,7 +126,17 @@ impl App {
             focus: Mutex::default(),
             opened: Mutex::default(),
             visible: Default::default(),
+            terms: Default::default(),
         });
+        {
+            let app = app.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    app.terms.reap();
+                }
+            });
+        }
 
         // Clipboard: tell every connected phone when something is copied here. The
         // compositor may not be up yet when the session starts us, so keep trying.
@@ -196,8 +208,10 @@ impl App {
         app
     }
 
+    /// This computer's `allow` half for a feature. Everything defaults to on except
+    /// the terminal, which hands over the whole account and so has to be chosen.
     pub fn allowed(&self, peer: &str, feature: &str) -> bool {
-        self.node.store().get(peer).map(|r| r.allow.get(feature).copied().unwrap_or(true)).unwrap_or(false)
+        self.node.store().get(peer).map(|r| r.allow.get(feature).copied().unwrap_or(feature != "terminal")).unwrap_or(false)
     }
 
     /// This computer's `send` half for a feature. Everything defaults to on except
@@ -242,13 +256,13 @@ impl App {
             .map(|p| {
                 let ph = phones.get(&p.id).cloned().unwrap_or_default();
                 let rec = self.node.store().get(&p.id);
-                let allow: serde_json::Map<String, Value> = FEATURES.iter().map(|f| (f.to_string(), json!(rec.as_ref().and_then(|r| r.allow.get(*f).copied()).unwrap_or(true)))).collect();
+                let allow: serde_json::Map<String, Value> = FEATURES.iter().map(|f| (f.to_string(), json!(self.allowed(&p.id, f)))).collect();
                 let send: serde_json::Map<String, Value> = SENDS.iter().map(|f| (f.to_string(), json!(self.sends(&p.id, f)))).collect();
                 json!({
                     "send": send,
                     "id": p.id, "name": p.name, "kind": p.kind, "fingerprint": p.fingerprint, "up": p.up, "link": p.link,
                     "info": ph.info, "battery": ph.battery, "charging": ph.charging, "call": ph.call, "notifs": ph.notifs,
-                    "allow": allow, "manual": rec.as_ref().map(|r| r.manual.clone()).unwrap_or_default(),
+                    "allow": allow, "terminals": self.terms.count(&p.id), "manual": rec.as_ref().map(|r| r.manual.clone()).unwrap_or_default(),
                 })
             })
             .collect();
@@ -420,6 +434,7 @@ impl App {
             }
             Event::Unpaired(id) => {
                 self.phones.lock().unwrap().remove(&id);
+                self.terms.close_all(&id, None);
                 self.answers.lock().unwrap().retain(|k, _| k.0 != id);
                 if let Some(n) = &self.notifier {
                     n.close_prefix(&format!("n:{id}:")).await;
@@ -561,6 +576,35 @@ impl App {
                         c.set(text.to_string());
                     }
                     self.toast("share", &self.peer_name(&peer_id), "Text copied to the clipboard", text, false).await;
+                }
+            }
+            "term.open" => {
+                if !self.allowed(&peer_id, "terminal") {
+                    let _ = peer.send(&msg.reply_err("denied", "The terminal is switched off on the computer. Turn it on for this phone in Dragline's settings there."), Class::ttl(30));
+                    return;
+                }
+                match self.terms.open(&peer_id, peer.clone(), &msg) {
+                    Ok(term) => {
+                        tracing::info!("{} opened terminal {term}", self.peer_name(&peer_id));
+                        let _ = peer.send(&msg.reply().with("term", term), Class::ttl(30));
+                        // Never silently: a shell is the whole account.
+                        self.toast(&format!("term:{peer_id}:{term}"), &self.peer_name(&peer_id), "Terminal opened", "This phone opened a terminal on this computer.", false).await;
+                        self.emit_peers();
+                    }
+                    Err(e) => {
+                        let _ = peer.send(&msg.reply_err("failed", e), Class::ttl(30));
+                    }
+                }
+            }
+            "term.in" | "term.size" | "term.ack" | "term.close" | "term.keep" => {
+                // Typing into a shell that is already open is refused too once the switch goes off.
+                if self.allowed(&peer_id, "terminal") {
+                    for term in self.terms.handle(&peer_id, &msg) {
+                        let _ = peer.send(&Msg::new("term.end").with("term", term).with("why", "That terminal is no longer open on the computer."), Class::ttl(600));
+                    }
+                    if t == "term.close" {
+                        self.emit_peers();
+                    }
                 }
             }
             "in.move" | "in.abs" | "in.scroll" | "in.btn" | "in.key" | "in.text" => self.input(&peer, &peer_id, &msg),

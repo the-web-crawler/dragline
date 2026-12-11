@@ -81,6 +81,8 @@ class MainActivity : Activity() {
             c.add(r1, top = 14)
             val r2 = look.row()
             r2.add(gated("clipboard", "Send clipboard", false) { Toast.makeText(this, Clip.readAndSend(this, true), Toast.LENGTH_SHORT).show() }, 0, WRAP, 1f)
+            // Shown once the computer's owner has switched it on there.
+            if (Hub.remoteAllows(p.id, "terminal")) r2.add(gated("terminal", "Terminal", false) { open(TermActivity::class.java) }, 0, WRAP, 1f, left = 8)
             r2.add(look.button("Settings") { open(DeviceActivity::class.java) }, 0, WRAP, 1f, left = 8)
             c.add(r2, top = 8)
             col.add(c, top = 18)

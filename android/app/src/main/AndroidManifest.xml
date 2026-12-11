@@ -69,6 +69,12 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode"
             android:windowSoftInputMode="adjustResize|stateHidden" />
 
+        <activity
+            android:name=".TermActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode"
+            android:windowSoftInputMode="adjustResize" />
+
         <activity android:name=".ClipActivity" android:exported="false" android:theme="@style/Dragline.Invisible"
             android:excludeFromRecents="true" android:taskAffinity="" android:noHistory="true" />
         <activity android:name=".CastConsentActivity" android:exported="false" android:theme="@style/Dragline.Invisible"

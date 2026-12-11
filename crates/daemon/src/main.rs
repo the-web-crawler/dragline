@@ -10,6 +10,7 @@ mod config;
 mod inject;
 mod notify;
 mod preview;
+mod term;
 mod ui;
 mod wl;
 

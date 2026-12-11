@@ -293,7 +293,19 @@ function lightbox(src, name) {
   document.addEventListener("keydown", key);
   box.querySelector("button").focus();
 }
-const threadTitle = (t) => t.addrs.map((a, i) => (t.names && t.names[i]) || contactName(a) || a).join(", ") || "Unknown";
+// A group chat's own address is an identifier that names nobody; the phone lists who has written in it.
+const isGroupId = (a) => /@rcs\./i.test(a || "");
+const isGroup = (t) => !!t.group || t.addrs.length > 1 || t.addrs.some(isGroupId);
+const groupPeople = (t) => (t.members || []).map((a, i) => (t.memberNames && t.memberNames[i]) || contactName(a) || a);
+function threadTitle(t) {
+  if (t.group || t.addrs.every(isGroupId)) {
+    const who = groupPeople(t);
+    if (!who.length) return "Group chat";
+    return who.slice(0, 4).join(", ") + (who.length > 4 ? ` +${who.length - 4}` : "");
+  }
+  return t.addrs.map((a, i) => (t.names && t.names[i]) || contactName(a) || a).join(", ") || "Unknown";
+}
+const threadSub = (t) => (t.group || t.addrs.every(isGroupId)) ? (groupPeople(t).length ? `Group chat · ${groupPeople(t).join(", ")}` : "Group chat") : t.addrs.join(", ");
 
 function viewMessages(root) {
   const side = h("div", { class: "side" }), body = h("div", { class: "body" });
@@ -343,7 +355,7 @@ function viewMessages(root) {
     const t = M.open, one = t.addrs.length === 1 ? t.addrs[0] : null, c = one ? contactFor(one) : null;
     const dialable = one && /^[\d+*#() .-]{3,}$/.test(one);
     headEl.replaceChildren(...[h("button", { class: "btn bare", "aria-label": "Back to conversations", onclick: () => { M.open = null; show("messages"); } }, "‹"),
-      avatar(threadTitle(t), c), h("div", { class: "grow" }, h("h2", {}, threadTitle(t)), h("div", { class: "soft small" }, t.addrs.join(", "))),
+      avatar(threadTitle(t), c), h("div", { class: "grow" }, h("h2", {}, threadTitle(t)), h("div", { class: "soft small" }, threadSub(t))),
       dialable && can("calls") ? h("button", { class: "btn", onclick: () => callTo(one, c?.name) }, "Call") : null,
       c && can("contacts") ? h("button", { class: "btn", onclick: () => { P.open = c.id; show("contacts"); } }, "Contact") : null,
       !c && dialable && M.editable && can("contactedit") ? h("button", { class: "btn", onclick: () => { P.fresh = one; show("contacts"); } }, "Save contact") : null].filter(Boolean));
@@ -355,12 +367,12 @@ function viewMessages(root) {
     const showPreviews = S.state?.config.messages?.previews !== false;
     bubblesEl.replaceChildren();
     let lastDay = "";
-    const group = M.open.addrs.length > 1;
+    const group = isGroup(M.open);
     for (const m of msgs) {
       const day = new Date(m.date).toDateString();
       if (day !== lastDay) { bubblesEl.append(h("div", { class: "stamp" }, fmtDay(m.date))); lastDay = day; }
       const b = h("div", { class: "bubble" + (m.out ? " out" : ""), title: new Date(m.date).toLocaleString() });
-      if (group && !m.out) b.append(h("div", { class: "who" }, contactName(m.from) || m.from));
+      if (group && !m.out) b.append(h("div", { class: "who" }, m.name || contactName(m.from) || m.from));
       for (const part of m.parts || []) b.append(partNode(part, grown));
       const text = m.body ? linkify(m.body) : null;
       if (text) b.append(h("div", { class: "words" }, text.nodes));
@@ -381,7 +393,7 @@ function viewMessages(root) {
     box.addEventListener("scroll", () => { pinned = box.scrollHeight - box.scrollTop - box.clientHeight < 80; });
     const input = h("textarea", { rows: 1, placeholder: "Text message", "aria-label": "Message", oninput: (e) => { e.target.style.height = "auto"; e.target.style.height = e.target.scrollHeight + 2 + "px"; }, onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); go(); } } });
     const go = () => { const text = input.value.trim(); if (!text) return; input.value = ""; input.style.height = "auto"; submit(text); };
-    const multi = t.addrs.length > 1;
+    const multi = isGroup(t);
     body.replaceChildren(headEl, bubblesEl, multi ? h("div", { class: "composer soft" }, "Group conversations can be read here. Replying to a group needs the phone.") : h("div", { class: "composer" }, input, h("button", { class: "btn main", onclick: go }, "Send")));
     drawHead();
     if (!multi) input.focus();
@@ -888,6 +900,7 @@ function viewDevices(root) {
     ["Screen", ["screen", "The phone can see this screen"], ["screen", "See the phone's screen here"]],
     ["Control", ["input", "The phone works as touchpad and keyboard"], ["control", "Tap and type on the phone from here"]],
     ["Links", ["open", "Links shared from the phone open here"], ["open", "Send links to the phone"]],
+    ["Terminal", ["terminal", "The phone can open a terminal here and run any command as you. Off unless you turn it on."], null],
     ["Text messages", null, ["sms", "Read and send texts from here"]],
     ["Calls", null, ["calls", "See, place and answer calls from here"]],
     ["Contacts", null, ["contacts", "See the phone's contacts, with names and photos for numbers"]],
@@ -917,6 +930,7 @@ function viewDevices(root) {
     const grid = h("div", { class: "dirs" }, h("div", {}), h("div", { class: "soft small" }, "Phone → computer"), h("div", { class: "soft small" }, "Computer → phone"));
     for (const [label, inbound, outbound] of ITEMS) grid.append(h("div", { class: "item" }, label), cell("in", inbound), cell("out", outbound));
     card.append(h("h3", { style: "margin:14px 0 8px" }, "What goes which way"), grid);
+    if (p.terminals) card.append(h("p", { class: "small warn" }, `${p.terminals === 1 ? "A terminal is" : p.terminals + " terminals are"} open from this phone right now. Switching Terminal off closes ${p.terminals === 1 ? "it" : "them"}.`));
     const perms = p.info?.perms || {};
     const lacking = Object.entries(perms).filter(([, v]) => v !== "ok");
     if (lacking.length) card.append(h("h3", { style: "margin:16px 0 6px" }, "On the phone"), h("ul", { class: "soft small", style: "margin:0;padding-left:18px" }, lacking.map(([k, v]) => h("li", {}, `${k}: ${PERM[v] || v}`))));

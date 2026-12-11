@@ -28,6 +28,7 @@ class DeviceActivity : Activity() {
         Item("Screen", Dir("screen", "See the computer's screen here."), Dir("screen", "The computer can see this phone's screen. Android asks you each time.")),
         Item("Control", Dir("input", "Use this phone as the computer's touchpad and keyboard."), Dir("control", "The computer can tap, swipe and type on this phone.", "control")),
         Item("Links and shared files", Dir("open", "Share links, text and files to the computer."), Dir("open", "Links and text sent from the computer show up here.", "post")),
+        Item("Terminal", Dir("terminal", "Open a terminal on the computer from this phone. It starts switched off on the computer; turn it on there, in Dragline's settings for this phone."), null),
         Item("Text messages", null, Dir("sms", "The computer can read and send texts.", "sms")),
         Item("Contacts", null, Dir("contacts", "The computer can show your contacts and their photos.", "contacts")),
         Item("Changing contacts", null, Dir("contactedit", "The computer can add, change and delete contacts.", "contactedit")),

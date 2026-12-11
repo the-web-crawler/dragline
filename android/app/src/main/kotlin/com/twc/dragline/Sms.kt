@@ -92,7 +92,14 @@ object Sms {
                 try {
                     val mime = ctx.contentResolver.query(uri, arrayOf("ct"), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "application/octet-stream"
                     val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+                    // iPhones send HEIC, which desktop browsers cannot draw: hand over a JPEG instead.
+                    val jpeg = if (mime.equals("image/heic", true) || mime.equals("image/heif", true)) try {
+                        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { bmp ->
+                            java.io.ByteArrayOutputStream().also { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it); bmp.recycle() }.toByteArray()
+                        }
+                    } catch (e: Throwable) { null } else null
                     if (bytes.size > 48 * 1024 * 1024) Hub.replyErr(peer, h, "failed", "Attachment too large")
+                    else if (jpeg != null) Hub.reply(peer, h, jo("mime" to "image/jpeg"), jpeg, bulk = true)
                     else Hub.reply(peer, h, jo("mime" to mime), bytes, bulk = true)
                 } catch (e: Exception) { Hub.replyErr(peer, h, "failed", "Attachment not found") }
             }
@@ -107,6 +114,32 @@ object Sms {
                 cr.query(Uri.parse("content://mms-sms/canonical-address/$id"), null, null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
             } catch (e: Exception) { null }?.also { canonical[id] = it }
         }
+
+    // A group chat's only address is the chat's own identifier ("...@rcs.google.com"),
+    // which names nobody. Who is in it is worked out from who has written in it.
+    private fun isGroupId(addr: String) = addr.contains('@') && addr.substringAfter('@').startsWith("rcs.", true)
+    private val groupMemo = ConcurrentHashMap<Long, Pair<Int, List<String>>>()
+
+    private fun membersOf(cr: ContentResolver, thread: Long, count: Int): List<String> {
+        groupMemo[thread]?.let { if (it.first == count) return it.second }
+        val ids = ArrayList<Long>()
+        try {
+            cr.query(Telephony.Mms.CONTENT_URI, arrayOf("_id"), "thread_id=? AND msg_box=${Telephony.Mms.MESSAGE_BOX_INBOX}", arrayOf(thread.toString()), "date DESC LIMIT 60")?.use { c ->
+                while (c.moveToNext()) ids += c.getLong(0)
+            }
+        } catch (e: Exception) {}
+        val seen = LinkedHashSet<String>()
+        var barren = 0
+        for (id in ids) {
+            // Most recent first; stop once a long run of messages has named nobody new.
+            if (barren >= 25) break
+            val from = try {
+                cr.query(Uri.parse("content://mms/$id/addr"), arrayOf("address"), "type=137", null, null)?.use { a -> if (a.moveToFirst()) a.getString(0) else null }
+            } catch (e: Exception) { null }
+            if (from != null && from.any { it.isDigit() } && !isGroupId(from) && seen.none { tail(it) == tail(from) }) { seen += from; barren = 0 } else barren++
+        }
+        return seen.toList().also { groupMemo[thread] = count to it }
+    }
 
     private fun threads(ctx: Context, limit: Int): JSONArray {
         threadsMemo?.let { if (it.first == limit) return it.second }
@@ -131,8 +164,13 @@ object Sms {
                 while (c.moveToNext() && out.length() < limit.coerceIn(1, 2000)) {
                     val addrs = addressesOf(cr, c.getString(3) ?: "")
                     if (addrs.isEmpty()) continue
-                    out.put(jo("id" to c.getLong(0), "addrs" to JSONArray(addrs), "names" to JSONArray(addrs.map { nameOf(it) ?: "" }),
-                        "snippet" to (c.getString(4) ?: ""), "date" to c.getLong(1), "read" to (c.getInt(5) != 0), "count" to c.getInt(2)))
+                    val row = jo("id" to c.getLong(0), "addrs" to JSONArray(addrs), "names" to JSONArray(addrs.map { nameOf(it) ?: "" }),
+                        "snippet" to (c.getString(4) ?: ""), "date" to c.getLong(1), "read" to (c.getInt(5) != 0), "count" to c.getInt(2))
+                    if (addrs.all { isGroupId(it) }) {
+                        val members = membersOf(cr, c.getLong(0), c.getInt(2))
+                        row.put("group", true).put("members", JSONArray(members)).put("memberNames", JSONArray(members.map { nameOf(it) ?: "" }))
+                    }
+                    out.put(row)
                 }
             }
             if (out.length() > 0) return out
@@ -225,6 +263,7 @@ object Sms {
         val body = h.optString("body")
         val cid = h.optString("cid")
         if (to.length() == 0 || body.isEmpty()) { Hub.replyErr(peer, h, "failed", "A text needs a recipient and a message"); return }
+        if (isGroupId(to.optString(0))) { Hub.replyErr(peer, h, "unsupported", "Group chats can be read here, but a message to one has to be sent from the phone"); return }
         if (to.length() > 1) { Hub.replyErr(peer, h, "unsupported", "Group messages (MMS) cannot be sent from the desktop yet"); return }
         synchronized(this) {
             // A request replayed after a reconnect must not send the text twice.

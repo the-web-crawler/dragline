@@ -175,7 +175,11 @@ pub extern "system" fn Java_com_twc_dragline_core_Core_send<'l>(mut env: JNIEnv<
         _ if ttl > 0 => Class::ttl(ttl as u64),
         _ => Class::RELIABLE,
     };
-    match p.send(&Msg { head, blob: blob.into() }, class) {
+    let msg = Msg { head, blob: blob.into() };
+    // Bulk waits for room: the lane holds only a few fragments at a time, so anything
+    // larger than that (a picture, a contact photo) can never be sent without waiting.
+    let sent = if class == Class::Bulk { s.rt.block_on(p.send_bulk(&msg)) } else { p.send(&msg, class) };
+    match sent {
         Ok(()) => 0,
         Err(dragline_core::session::SendError::Down) => 1,
         Err(dragline_core::session::SendError::Busy) => 2,

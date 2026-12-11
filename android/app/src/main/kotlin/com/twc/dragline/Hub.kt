@@ -41,6 +41,9 @@ object Hub : Core.Callback {
     /** The screen viewer, when open: gets `v` and `screen.info` straight from the native thread. */
     @Volatile var viewer: ((peer: String, head: JSONObject, blob: ByteArray?) -> Unit)? = null
 
+    /** Open terminal screens: get `term.out` and `term.end` on the native thread, in order. */
+    val terminals = CopyOnWriteArraySet<(peer: String, head: JSONObject, blob: ByteArray?) -> Unit>()
+
     val prefs get() = app.getSharedPreferences("dragline", Context.MODE_PRIVATE)
     var paused: Boolean
         get() = prefs.getBoolean("paused", false)
@@ -101,12 +104,12 @@ object Hub : Core.Callback {
     }
 
     /** The desktop's half of "phone → computer", as it last told us. Unknown means on. */
-    fun remoteAllows(peer: String, key: String): Boolean = peerInfo[peer]?.optJSONObject("allow")?.optBoolean(key, true) ?: true
+    fun remoteAllows(peer: String, key: String): Boolean = peerInfo[peer]?.optJSONObject("allow")?.optBoolean(key, key != "terminal") ?: (key != "terminal")
 
     /** The desktop's half of "computer → phone". Unknown means on, except notifications, which start off there. */
     fun remoteSends(peer: String, key: String): Boolean = peerInfo[peer]?.optJSONObject("send")?.optBoolean(key, key != "notifications") ?: (key != "notifications")
 
-    val SEND_KEYS = listOf("clipboard", "notifications", "files", "screen", "input", "open")
+    val SEND_KEYS = listOf("clipboard", "notifications", "files", "screen", "input", "open", "terminal")
     val ALLOW_KEYS = listOf("clipboard", "notifications", "files", "screen", "control", "open", "sms", "calls", "contacts", "contactedit", "ring")
 
     fun send(peer: String, head: JSONObject, blob: ByteArray? = null, cls: Int = Core.RELIABLE, ttl: Int = 0): Int =
@@ -130,11 +133,9 @@ object Hub : Core.Callback {
         val h = extra ?: JSONObject()
         h.put("t", req.optString("t") + ".ok")
         if (req.has("id")) h.put("re", req.get("id"))
-        if (bulk) io.execute {
-            // Bulk waits for room; the plain send would drop when the lane is full.
-            var tries = 0
-            while (send(peer, h, blob, Core.BULK) == 2 && tries++ < 400) Thread.sleep(25)
-        } else send(peer, h, blob, Core.RELIABLE, 60)
+        // Bulk blocks until the data is on its way, so it gets a thread of its own.
+        if (bulk) io.execute { send(peer, h, blob, Core.BULK) }
+        else send(peer, h, blob, Core.RELIABLE, 60)
     }
 
     fun replyErr(peer: String, req: JSONObject, err: String, detail: String) {
@@ -155,6 +156,7 @@ object Hub : Core.Callback {
         val h = try { JSONObject(head) } catch (e: Exception) { return }
         val t = h.optString("t")
         if (t == "v" || t == "screen.info") { viewer?.invoke(peer, h, blob); return }
+        if (t == "term.out" || t == "term.end") { for (l in terminals) l(peer, h, blob); return }
         if (t == "screen.key") {
             // A viewer still asking for a picture after sharing ended (the phone was
             // locked, Android withdrew the capture) has to be told, or it waits forever.

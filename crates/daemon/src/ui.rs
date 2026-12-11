@@ -459,6 +459,10 @@ async fn allow(State(ui): S, Json(v): Json<Value>) -> Response {
     ui.app.node.store().update(peer, |r| {
         if send { &mut r.send } else { &mut r.allow }.insert(feature.to_string(), value);
     });
+    if !send && feature == "terminal" && !value {
+        // Off means off now, not at the next command.
+        ui.app.terms.close_all(peer, ui.app.node.peer(peer).as_ref());
+    }
     ui.app.tell_info(peer);
     ui.app.emit_peers();
     Json(json!({})).into_response()
