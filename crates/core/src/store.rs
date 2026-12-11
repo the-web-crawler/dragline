@@ -44,6 +44,11 @@ pub struct PeerRecord {
     /// What this device lets the peer do. Missing keys mean the feature's default.
     #[serde(default)]
     pub allow: BTreeMap<String, bool>,
+    /// What this device will do towards the peer, by feature; absent means the
+    /// feature's default. The other half of every direction: something flows A → B
+    /// only when A's `send` and B's `allow` both say so.
+    #[serde(default)]
+    pub send: BTreeMap<String, bool>,
 }
 
 impl PeerRecord {

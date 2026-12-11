@@ -48,6 +48,7 @@ async function api(path, body) {
 // ---------- connection to the daemon ----------
 let ws, wsOpen = false, nextReq = 1;
 const waiting = new Map();
+const freshers = new Map(); // request number → what to do when a newer answer replaces a remembered one
 const S = { state: null, peer: localStorage.peer || null, view: location.hash.slice(1) || "messages" };
 const listeners = new Set(); // (event) => void, for the current view
 let onVideo = null;
@@ -66,10 +67,12 @@ function connect() {
   ws.onmessage = (e) => {
     if (typeof e.data !== "string") { if (onVideo) onVideo(e.data); return; }
     const m = JSON.parse(e.data);
+    if (m.ev === "fresh") { const f = freshers.get(m.n); freshers.delete(m.n); if (f) f(m.msg); return; }
     if (m.ev === "reply") {
       const w = waiting.get(m.n);
       if (!w) return;
       waiting.delete(m.n);
+      if (!m.cached) freshers.delete(m.n);
       if (m.err) w.reject(new Error(m.err));
       else if (m.msg.err) w.reject(Object.assign(new Error(m.msg.detail || m.msg.err), { code: m.msg.err }));
       else w.resolve(m.msg);
@@ -93,12 +96,15 @@ function connect() {
 }
 const peer = () => S.state?.peers.find((p) => p.id === S.peer) || null;
 function send(msg, opts = {}) { if (wsOpen && S.peer) ws.send(JSON.stringify({ op: "send", peer: S.peer, msg, ...opts })); }
-function req(msg, timeout = 15000) {
+// `onFresh`: the daemon may answer at once from memory and then again with the
+// phone's current answer; that second answer goes to onFresh.
+function req(msg, timeout = 15000, onFresh) {
   return new Promise((resolve, reject) => {
     if (!wsOpen) return reject(new Error("The Dragline daemon is not running."));
     if (!peer()) return reject(new Error("No phone is paired."));
     const n = nextReq++;
     waiting.set(n, { resolve, reject });
+    if (onFresh) { freshers.set(n, onFresh); if (freshers.size > 200) freshers.delete(freshers.keys().next().value); }
     ws.send(JSON.stringify({ op: "req", n, peer: S.peer, msg, timeout }));
   });
 }
@@ -150,7 +156,9 @@ const VIEWS = [["messages", "Messages"], ["calls", "Calls"], ["notifications", "
 function drawNav() {
   const p = peer();
   const count = p ? p.notifs.filter((n) => !n.ongoing).length : 0;
-  $("#nav").replaceChildren(...VIEWS.flatMap(([key, label]) => [
+  const NEEDS = { messages: "sms", calls: "calls", files: "files", screen: "screen" };
+  const shown = VIEWS.filter(([key]) => !p || !NEEDS[key] || p.send?.[NEEDS[key]] !== false);
+  $("#nav").replaceChildren(...shown.flatMap(([key, label]) => [
     key === "devices" ? h("div", { class: "gap" }) : null,
     h("button", { "aria-current": S.view === key ? "page" : null, onclick: () => show(key) }, label, key === "notifications" && count ? h("span", { class: "count" }, count) : null),
   ]).filter(Boolean));
@@ -166,6 +174,8 @@ function show(view, keep) {
   const root = $("#view");
   root.replaceChildren();
   drawCall();
+  const NEEDS = { messages: ["sms", "Text messages are"], calls: ["calls", "Calls are"], files: ["files", "Browsing the phone's files is"], screen: ["screen", "Viewing the phone's screen is"] };
+  if (NEEDS[view] && peer() && peer().send?.[NEEDS[view][0]] === false) return root.append(emptyState("Switched off", `${NEEDS[view][1]} switched off for this phone on this computer.`, ["Open settings", () => show("devices")]));
   const need = view !== "devices";
   if (need && !S.state?.peers.length) return root.append(emptyState("No phone is paired yet", "Open Devices and settings to show a pairing code, then enter it in the Dragline app on the phone.", ["Pair a phone", () => show("devices")]));
   ({ messages: viewMessages, calls: viewCalls, notifications: viewNotifications, files: viewFiles, screen: viewScreen, devices: viewDevices })[view](root);
@@ -235,12 +245,13 @@ function viewMessages(root) {
 
   async function loadThreads() {
     try {
-      const r = await req({ t: "sms.threads", limit: 200 }, 20000);
+      const r = await req({ t: "sms.threads", limit: 200 }, 20000, (f) => { M.threads = f.threads || []; drawThreads(); });
       M.threads = r.threads || [];
       drawThreads();
     } catch (e) { if (!M.threads) { side.replaceChildren(); body.replaceChildren(failBox(e, () => show("messages"))); } }
   }
-  if (!M.contacts) req({ t: "contacts.list" }, 30000).then((r) => { M.contacts = r.contacts || []; drawThreads(); if (M.open) drawHead(); }).catch(() => {});
+  const gotContacts = (r) => { M.contacts = r.contacts || []; drawThreads(); if (M.open) drawHead(); };
+  if (!M.contacts) req({ t: "contacts.list" }, 30000, gotContacts).then(gotContacts).catch(() => {});
 
   let msgs = [], headEl, bubblesEl;
   function drawHead() { if (headEl && M.open) headEl.replaceChildren(h("button", { class: "btn bare", "aria-label": "Back to conversations", onclick: () => { M.open = null; show("messages"); } }, "‹"), h("h2", {}, threadTitle(M.open)), h("span", { class: "soft small", style: "margin-left:10px" }, M.open.addrs.join(", "))); }
@@ -280,7 +291,7 @@ function viewMessages(root) {
     if (!multi) input.focus();
     if (t.id == null) return;
     try {
-      const r = await req({ t: "sms.messages", thread: t.id, limit: 80 }, 20000);
+      const r = await req({ t: "sms.messages", thread: t.id, limit: 80 }, 20000, (f) => { if (M.open === t) { const pending = msgs.filter((x) => x.cid && x.status !== "sent"); msgs = (f.messages || []).concat(pending); drawBubbles(); } });
       if (M.open !== t) return;
       msgs = r.messages || [];
       drawBubbles(true);
@@ -363,7 +374,8 @@ function viewCalls(root) {
     }
     if (!rows.length) log.append(h("li", { class: "soft" }, q ? "No calls match." : "The call log is empty."));
   }
-  const load = () => req({ t: "call.log", limit: 200 }, 20000).then((r) => { calls = r.calls || []; drawLog(); }).catch((e) => log.replaceChildren(failBox(e, load)));
+  const gotCalls = (r) => { calls = r.calls || []; drawLog(); };
+  const load = () => req({ t: "call.log", limit: 200 }, 20000, gotCalls).then(gotCalls).catch((e) => log.replaceChildren(failBox(e, load)));
   load();
   if (!M.contacts) req({ t: "contacts.list" }, 30000).then((r) => { M.contacts = r.contacts || []; drawLog(); }).catch(() => {});
   listeners.add((ev) => { if (ev.ev === "call" && ev.call.state === "idle") setTimeout(load, 1500); });
@@ -594,20 +606,44 @@ function viewDevices(root) {
   }
   pad.append(pairCard);
 
-  const WHAT = { clipboard: ["Clipboard", "Copy on one, paste on the other"], notifications: ["Notifications", "Show the phone's notifications here"], files: ["Files", "Let the phone browse the shared folders below"], input: ["Mouse and keyboard", "Let the phone move the pointer and type here"], screen: ["Screen", "Let the phone see this screen"], open: ["Links", "Open links shared from the phone"] };
+  // Each item, with the switch that governs each direction on this computer and
+  // the phone's matching switch (as it last reported), so a direction that is off on
+  // the other side says so. [label, phone → computer, computer → phone]
+  const ITEMS = [
+    ["Clipboard", ["clipboard", "Copy on the phone, paste here"], ["clipboard", "Copy here, paste on the phone"]],
+    ["Notifications", ["notifications", "The phone's notifications appear here"], ["notifications", "This computer's notifications appear on the phone"]],
+    ["Files", ["files", "The phone can browse the folders shared below"], ["files", "Browse the phone's storage from here"]],
+    ["Screen", ["screen", "The phone can see this screen"], ["screen", "See the phone's screen here"]],
+    ["Control", ["input", "The phone works as touchpad and keyboard"], ["control", "Tap and type on the phone from here"]],
+    ["Links", ["open", "Links shared from the phone open here"], ["open", "Send links to the phone"]],
+    ["Text messages", null, ["sms", "Read and send texts from here"]],
+    ["Calls", null, ["calls", "See, place and answer calls from here"]],
+    ["Contacts", null, ["contacts", "Show names for numbers"]],
+    ["Ring", null, ["ring", "Make the phone ring to find it"]],
+  ];
   const PERM = { ok: "", off: "switched off on the phone", "needs-permission": "needs permission on the phone" };
   for (const p of st.peers) {
     const card = h("div", { class: "card" });
     const rung = p.up ? `Connected over ${(RUNGS.find((r) => r[0] === p.link?.rung) || [0, "?"])[1].toLowerCase()} (${p.link?.label || ""})` : "Not connected";
     card.append(h("div", { class: "row" }, h("h2", { class: "grow" }, p.name), h("button", { class: "btn", disabled: !p.up, onclick: () => { api("/api/send", { peer: p.id, msg: { t: "ring", on: true }, ttl: 30 }).then(() => toast(`${p.name} is ringing. Stop it from the phone.`)).catch((e) => toast(e.message)); } }, "Ring it"),
-      h("button", { class: "btn", disabled: !p.up, onclick: () => api("/api/clip", { peer: p.id }).then(() => toast("Clipboard sent")).catch((e) => toast(e.message)) }, "Send clipboard")),
+      h("button", { class: "btn", disabled: !p.up, onclick: () => api("/api/clip", { peer: p.id }).then(() => toast("Clipboard sent")).catch((e) => toast(e.message)) }, "Send clipboard"),
+      h("button", { class: "btn", disabled: !p.up, onclick: () => { const url = prompt("Link to open on the phone"); if (url && /^https?:\/\//i.test(url.trim())) api("/api/send", { peer: p.id, msg: { t: "share", url: url.trim() }, ttl: 300 }).then(() => toast("Link sent to the phone")).catch((e) => toast(e.message)); else if (url) toast("That is not a web link."); } }, "Send a link")),
       h("p", { class: "soft small" }, `${rung}. Key fingerprint ${p.fingerprint}.`));
-    const grid = h("div", { class: "switches" });
-    for (const [key, [label, desc]] of Object.entries(WHAT)) {
-      grid.append(h("label", { for: `a-${p.id}-${key}` }, h("div", {}, label), h("div", { class: "soft small" }, desc)),
-        h("input", { type: "checkbox", class: "switch", id: `a-${p.id}-${key}`, checked: p.allow[key], onchange: (e) => api("/api/allow", { peer: p.id, feature: key, value: e.target.checked }).catch((er) => toast(er.message)) }));
-    }
-    card.append(h("h3", { style: "margin:14px 0 8px" }, "What this phone may do here"), grid);
+    const theirs = p.info || {};
+    const cell = (dir, spec) => {
+      if (!spec) return h("div", {});
+      const [key, desc] = spec;
+      // Phone → computer: our allow, their send. Computer → phone: our send, their allow.
+      const mine = dir === "in" ? p.allow[key] : p.send[key];
+      const other = dir === "in" ? theirs.send?.[key] : theirs.allow?.[key];
+      const id = `d-${p.id}-${dir}-${key}`;
+      return h("div", { class: "dir" },
+        h("input", { type: "checkbox", class: "switch", id, checked: mine, onchange: (e) => api("/api/allow", { peer: p.id, feature: key, value: e.target.checked, dir: dir === "in" ? "allow" : "send" }).catch((er) => toast(er.message)) }),
+        h("label", { for: id }, h("div", { class: "small" }, desc), mine && other === false ? h("div", { class: "small warn" }, "Off on the phone") : null));
+    };
+    const grid = h("div", { class: "dirs" }, h("div", {}), h("div", { class: "soft small" }, "Phone → computer"), h("div", { class: "soft small" }, "Computer → phone"));
+    for (const [label, inbound, outbound] of ITEMS) grid.append(h("div", { class: "item" }, label), cell("in", inbound), cell("out", outbound));
+    card.append(h("h3", { style: "margin:14px 0 8px" }, "What goes which way"), grid);
     const perms = p.info?.perms || {};
     const lacking = Object.entries(perms).filter(([, v]) => v !== "ok");
     if (lacking.length) card.append(h("h3", { style: "margin:16px 0 6px" }, "On the phone"), h("ul", { class: "soft small", style: "margin:0;padding-left:18px" }, lacking.map(([k, v]) => h("li", {}, `${k}: ${PERM[v] || v}`))));

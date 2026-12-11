@@ -43,8 +43,10 @@ object Clip {
         if (text.length > 1_000_000) return "Too large to send"
         // Do not bounce back what the desktop just gave us, and do not repeat ourselves.
         if (!manual && (text == lastRemote || text == lastSent)) return "Unchanged"
-        val up = Hub.upPeers().filter { Hub.allowed(it.id, "clipboard") }
-        if (up.isEmpty()) return "No desktop connected"
+        val connected = Hub.upPeers()
+        if (connected.isEmpty()) return "No desktop connected"
+        val up = connected.filter { Hub.sending(it.id, "clipboard") }
+        if (up.isEmpty()) return "Sending the clipboard to the computer is switched off"
         lastSent = text
         for (p in up) Hub.send(p.id, jo("t" to "clip.set", "text" to text), null, 0, 60)
         return "Clipboard sent to ${up.joinToString { it.name }}"
@@ -90,10 +92,12 @@ class ShareActivity : Activity() {
         if (i.action == Intent.ACTION_SEND_MULTIPLE) i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris += it }
         val text = i.getStringExtra(Intent.EXTRA_TEXT)
         Hub.main.postDelayed({
-            val peer = Hub.upPeers().firstOrNull() ?: Hub.peers.firstOrNull()
+            val open = Hub.peers.filter { Hub.sending(it.id, "open") }
+            val peer = open.firstOrNull { it.up } ?: open.firstOrNull()
             val msg = when {
                 !Hub.started -> "Dragline is paused"
-                peer == null -> "No desktop paired"
+                Hub.peers.isEmpty() -> "No desktop paired"
+                peer == null -> "Sharing to the computer is switched off in Dragline"
                 uris.isNotEmpty() -> { Files.uploadUris(this, peer.id, null, uris); "Sending ${uris.size} file${if (uris.size == 1) "" else "s"} to ${peer.name}" }
                 !text.isNullOrBlank() -> {
                     val t = text.trim()

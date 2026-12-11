@@ -1,5 +1,7 @@
 //! `dragline`: the desktop daemon and the command line that talks to it.
 
+mod tray;
+mod watch;
 mod app;
 mod capture;
 mod cli;
@@ -38,6 +40,12 @@ enum Cmd {
     },
     /// Forget a paired device
     Unpair { device: String },
+    /// Open a web link on the phone
+    Link {
+        url: String,
+        #[arg(long)]
+        device: Option<String>,
+    },
     /// Make the phone ring so you can find it
     Ring {
         device: Option<String>,
@@ -108,14 +116,15 @@ fn load_or_create_token(dir: &std::path::Path) -> Result<String> {
     Ok(t)
 }
 
-/// Opens the web UI through a one-time login link.
-pub fn open_ui(app: &app::App) {
+/// Opens Dragline's window through a one-time login link, at `view` if given.
+pub fn open_ui(app: &app::App, view: &'static str) {
     let port = app.cfg.read().unwrap().ui_port;
+    let window = app.cfg.read().unwrap().window;
     let token = app.token.clone();
     std::thread::spawn(move || {
-        if let Ok(v) = cli::api_at(port, &token, "POST", "/api/login", Some(&serde_json::json!({}))) {
+        if let Ok(v) = cli::api_at(port, &token, "POST", "/api/login", Some(&serde_json::json!({ "to": view }))) {
             if let Some(url) = v.get("url").and_then(|u| u.as_str()) {
-                let _ = std::process::Command::new("xdg-open").arg(url).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+                cli::launch(url, window);
             }
         }
     });
@@ -139,6 +148,7 @@ async fn daemon() -> Result<()> {
     tracing::info!("{} ({}) listening on port {}", node.name(), node.fingerprint(), node.port());
     let ui_port = cfg.ui_port;
     let app: Arc<app::App> = app::App::start(node, cfg, cfg_path, token, events).await;
+    tray::start(app.clone()).await;
 
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     tokio::select! {

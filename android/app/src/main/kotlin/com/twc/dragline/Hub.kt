@@ -94,12 +94,32 @@ object Hub : Core.Callback {
         return a.optBoolean(key, true)
     }
 
+    /** This phone's switch for doing something towards one desktop. Missing means on. */
+    fun sending(peer: String, key: String): Boolean {
+        val a = call("op" to "peer", "peer" to peer).optJSONObject("send") ?: return true
+        return a.optBoolean(key, true)
+    }
+
+    /** The desktop's half of "phone → computer", as it last told us. Unknown means on. */
+    fun remoteAllows(peer: String, key: String): Boolean = peerInfo[peer]?.optJSONObject("allow")?.optBoolean(key, true) ?: true
+
+    /** The desktop's half of "computer → phone". Unknown means on, except notifications, which start off there. */
+    fun remoteSends(peer: String, key: String): Boolean = peerInfo[peer]?.optJSONObject("send")?.optBoolean(key, key != "notifications") ?: (key != "notifications")
+
+    val SEND_KEYS = listOf("clipboard", "notifications", "files", "screen", "input", "open")
+    val ALLOW_KEYS = listOf("clipboard", "notifications", "files", "screen", "control", "open", "sms", "calls", "contacts", "ring")
+
     fun send(peer: String, head: JSONObject, blob: ByteArray? = null, cls: Int = Core.RELIABLE, ttl: Int = 0): Int =
         if (!started) 1 else try { Core.send(peer, cls, ttl, head.toString(), blob) } catch (e: Throwable) { 3 }
 
     /** To every connected desktop that has not switched `feature` off. */
     fun sendAll(feature: String?, head: JSONObject, blob: ByteArray? = null, ttl: Int = 0) {
         for (p in upPeers()) if (feature == null || allowed(p.id, feature)) send(p.id, head, blob, Core.RELIABLE, ttl)
+    }
+
+    /** To every connected desktop this phone pushes `feature` to. */
+    fun sendAllSending(feature: String, head: JSONObject, blob: ByteArray? = null, ttl: Int = 0) {
+        for (p in upPeers()) if (sending(p.id, feature)) send(p.id, head, blob, Core.RELIABLE, ttl)
     }
 
     /** Blocks. Null on timeout or disconnect. */
@@ -146,10 +166,12 @@ object Hub : Core.Callback {
 
     private fun route(peer: String, t: String, h: JSONObject, blob: ByteArray?) {
         when {
-            t == "info" -> { peerInfo[peer] = h; notifyUi("peers") }
+            t == "info" -> { peerInfo[peer] = h; notifyUi("peers"); notifyUi("info") }
             t == "clip.set" -> Clip.onRemote(peer, h.optString("text"))
             t == "ring" -> if (allowed(peer, "ring")) Ring.set(h.optBoolean("on"))
             t == "notif.dismiss" || t == "notif.action" || t == "notif.icon" -> NotifService.handle(peer, t, h)
+            t == "notif.post" || t == "notif.remove" || t == "notif.sync" -> FromDesktop.notif(peer, t, h)
+            t == "share" -> FromDesktop.share(peer, h)
             t.startsWith("sms.") || t == "contacts.list" -> Sms.handle(peer, t, h)
             t.startsWith("call.") -> Calls.handle(peer, t, h)
             t.startsWith("pin.") -> ControlService.handle(peer, t, h)
@@ -173,19 +195,26 @@ object Hub : Core.Callback {
             }
             "down" -> { refreshPeers(); Cast.onPeerDown(peer); ConnectionService.refresh() }
             "link", "paired" -> { refreshPeers(); ConnectionService.refresh() }
-            "unpaired" -> { peerInfo.remove(peer); refreshPeers(); ConnectionService.refresh() }
+            "unpaired" -> { peerInfo.remove(peer); FromDesktop.clear(peer); refreshPeers(); ConnectionService.refresh() }
             "xfer" -> { Files.onXfer(e); notifyUi("xfer", e) }
         }
     }
 
     fun sendInfo(peer: String? = null) {
         val b = Battery.read(app)
-        val info = jo(
-            "t" to "info", "name" to deviceName, "kind" to "phone", "version" to BuildConfig.VERSION_NAME,
-            "os" to "Android ${Build.VERSION.RELEASE}", "model" to "${Build.MANUFACTURER} ${Build.MODEL}",
-            "features" to JSONArray(listOf("clipboard", "notifications", "sms", "calls", "contacts", "files", "screen", "control", "ring", "vp8")),
-            "battery" to b.first, "charging" to b.second, "sims" to Sms.sims(), "perms" to Perms.map(app)
-        )
-        if (peer != null) send(peer, info) else for (p in upPeers()) send(p.id, info)
+        for (id in if (peer != null) listOf(peer) else upPeers().map { it.id }) {
+            // The switches are per desktop, so each one gets its own copy.
+            val rec = call("op" to "peer", "peer" to id)
+            val allow = JSONObject(); val sendMap = JSONObject()
+            for (k in ALLOW_KEYS) allow.put(k, rec.optJSONObject("allow")?.optBoolean(k, true) ?: true)
+            for (k in SEND_KEYS) sendMap.put(k, rec.optJSONObject("send")?.optBoolean(k, true) ?: true)
+            send(id, jo(
+                "t" to "info", "name" to deviceName, "kind" to "phone", "version" to BuildConfig.VERSION_NAME,
+                "os" to "Android ${Build.VERSION.RELEASE}", "model" to "${Build.MANUFACTURER} ${Build.MODEL}",
+                "features" to JSONArray(listOf("clipboard", "notifications", "sms", "calls", "contacts", "files", "screen", "control", "ring", "open", "vp8")),
+                "battery" to b.first, "charging" to b.second, "sims" to Sms.sims(), "perms" to Perms.map(app),
+                "allow" to allow, "send" to sendMap
+            ))
+        }
     }
 }

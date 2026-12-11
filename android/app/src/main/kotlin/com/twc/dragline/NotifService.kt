@@ -29,8 +29,9 @@ class NotifService : NotificationListenerService() {
 
         fun handle(peer: String, t: String, h: JSONObject) {
             val s = instance
-            if (!Hub.gate(peer, h, "notifications", s != null, "Notification access")) return
-            s!!
+            // Acting on this phone's notifications belongs to the phone → computer direction.
+            if (!Hub.sending(peer, "notifications")) { Hub.replyErr(peer, h, "denied", "Notifications to the computer are switched off on the phone"); return }
+            if (s == null) { Hub.replyErr(peer, h, "permission", "Dragline on the phone has not been given permission for notification access"); return }
             when (t) {
                 "notif.dismiss" -> try { s.cancelNotification(h.optString("key")) } catch (e: Exception) {}
                 "notif.action" -> s.act(peer, h)
@@ -108,12 +109,16 @@ class NotifService : NotificationListenerService() {
         val (head, icon) = build(sbn)
         val sig = (head.optString("title") + "\u0000" + head.optString("text") + "\u0000" + head.optJSONArray("actions")).hashCode()
         if (only == null && sent.put(sbn.key, sig) == sig) return
-        if (only != null) { sent[sbn.key] = sig; if (Hub.allowed(only, "notifications")) Hub.send(only, head, icon) }
-        else Hub.sendAll("notifications", head, icon)
+        if (only != null) { sent[sbn.key] = sig; if (Hub.sending(only, "notifications")) Hub.send(only, head, icon) }
+        else Hub.sendAllSending("notifications", head, icon)
     }
 
     fun sync(peer: String) {
-        if (!Hub.allowed(peer, "notifications")) return
+        if (!Hub.sending(peer, "notifications")) {
+            // Clears whatever the computer still shows from before the switch went off.
+            Hub.send(peer, jo("t" to "notif.sync", "keys" to JSONArray()))
+            return
+        }
         val active = try { activeNotifications?.filter { wanted(it) } ?: emptyList() } catch (e: Exception) { emptyList() }
         Hub.send(peer, jo("t" to "notif.sync", "keys" to JSONArray(active.map { it.key })))
         for (sbn in active) post(sbn, peer)
@@ -126,7 +131,7 @@ class NotifService : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         if (!Hub.started) return
-        if (sent.remove(sbn.key) != null) Hub.io.execute { Hub.sendAll("notifications", jo("t" to "notif.remove", "key" to sbn.key)) }
+        if (sent.remove(sbn.key) != null) Hub.io.execute { Hub.sendAllSending("notifications", jo("t" to "notif.remove", "key" to sbn.key)) }
     }
 
     private fun act(peer: String, h: JSONObject) {

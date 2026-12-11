@@ -219,7 +219,7 @@ fn call(v: &Value) -> anyhow::Result<Value> {
         "peers" => json!({ "peers": node.peers() }),
         "peer" => {
             let rec = node.store().get(&str_of("peer")).ok_or_else(|| anyhow::anyhow!("no such device"))?;
-            json!({ "allow": rec.allow, "manual": rec.manual, "relays": rec.relays, "addrs": rec.addrs })
+            json!({ "allow": rec.allow, "send": rec.send, "manual": rec.manual, "relays": rec.relays, "addrs": rec.addrs })
         }
         "discovered" => json!({ "found": node.discovered() }),
         "pair" => {
@@ -244,6 +244,13 @@ fn call(v: &Value) -> anyhow::Result<Value> {
             let (key, val) = (str_of("key"), v.get("value").and_then(Value::as_bool).unwrap_or(true));
             node.store().update(&str_of("peer"), |r| {
                 r.allow.insert(key, val);
+            });
+            json!({})
+        }
+        "sendto" => {
+            let (key, val) = (str_of("key"), v.get("value").and_then(Value::as_bool).unwrap_or(true));
+            node.store().update(&str_of("peer"), |r| {
+                r.send.insert(key, val);
             });
             json!({})
         }

@@ -70,13 +70,17 @@ class MainActivity : Activity() {
             if (line.isNotEmpty()) c.add(look.text(line, 13f, look.dim), top = 4)
 
             fun open(cls: Class<*>, screen: Boolean = false) = startActivity(Intent(this, cls).putExtra("peer", p.id).putExtra("screen", screen))
+            // A direction switched off for this desktop greys its button and says why.
+            fun gated(key: String, label: String, primary: Boolean, go: () -> Unit) =
+                if (Hub.sending(p.id, key)) look.button(label, primary) { go() }
+                else look.button(label) { Toast.makeText(this, "Switched off for ${p.name}. Turn it on under Settings.", Toast.LENGTH_LONG).show() }.apply { alpha = 0.45f }
             val r1 = look.row()
-            r1.add(look.button("Touchpad", true) { open(RemoteActivity::class.java) }, 0, WRAP, 1f)
-            r1.add(look.button("Screen") { open(RemoteActivity::class.java, true) }, 0, WRAP, 1f, left = 8)
-            r1.add(look.button("Files") { open(FilesActivity::class.java) }, 0, WRAP, 1f, left = 8)
+            r1.add(gated("input", "Touchpad", true) { open(RemoteActivity::class.java) }, 0, WRAP, 1f)
+            r1.add(gated("screen", "Screen", false) { open(RemoteActivity::class.java, true) }, 0, WRAP, 1f, left = 8)
+            r1.add(gated("files", "Files", false) { open(FilesActivity::class.java) }, 0, WRAP, 1f, left = 8)
             c.add(r1, top = 14)
             val r2 = look.row()
-            r2.add(look.button("Send clipboard") { Toast.makeText(this, Clip.readAndSend(this, true), Toast.LENGTH_SHORT).show() }, 0, WRAP, 1f)
+            r2.add(gated("clipboard", "Send clipboard", false) { Toast.makeText(this, Clip.readAndSend(this, true), Toast.LENGTH_SHORT).show() }, 0, WRAP, 1f)
             r2.add(look.button("Settings") { open(DeviceActivity::class.java) }, 0, WRAP, 1f, left = 8)
             c.add(r2, top = 8)
             col.add(c, top = 18)
@@ -99,6 +103,7 @@ class MainActivity : Activity() {
                 if (i < missing.size - 1) c.add(View(this).apply { setBackgroundColor(look.line) }, FILL, 1)
             }
             col.add(c, top = 8)
+            Perms.restrictedHelp(this, look)?.let { col.add(it, top = 10) }
             col.add(look.text("Each one is optional. A feature that lacks its permission is simply off, and the desktop says so.", 12.5f, look.dim), top = 8)
         }
 

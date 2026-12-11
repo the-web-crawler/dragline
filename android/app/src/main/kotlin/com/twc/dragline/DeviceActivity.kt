@@ -10,22 +10,28 @@ import android.widget.Switch
 import android.widget.Toast
 import org.json.JSONArray
 
-/** One paired desktop: what it may do on this phone, and other ways to reach it. */
+/** One paired desktop: what goes which way between it and this phone, and other ways to reach it. */
 class DeviceActivity : Activity() {
     private lateinit var look: Look
     private lateinit var peer: String
 
-    // feature key, title, what it lets the desktop do, the permission row it depends on (if any)
-    private val features = listOf(
-        arrayOf("clipboard", "Clipboard", "Copy on one, paste on the other.", ""),
-        arrayOf("notifications", "Notifications", "Show this phone's notifications on the desktop; dismiss and reply from there.", "notifications"),
-        arrayOf("sms", "Text messages", "Read and send texts.", "sms"),
-        arrayOf("contacts", "Contacts", "Show names for numbers.", "contacts"),
-        arrayOf("calls", "Calls", "See who is calling; answer, hang up and dial.", "calls"),
-        arrayOf("files", "Files", "Browse, fetch and add files in this phone's storage.", "files"),
-        arrayOf("screen", "Screen", "View this phone's screen. Android asks you each time.", ""),
-        arrayOf("control", "Control", "Tap, swipe and type on this phone from the desktop.", "control"),
-        arrayOf("ring", "Ring", "Make this phone ring so you can find it.", ""),
+    /** One direction of one item: the local switch behind it and what it depends on. */
+    private class Dir(val key: String, val what: String, val perm: String = "")
+    private class Item(val title: String, val toComputer: Dir?, val toPhone: Dir?)
+
+    // Phone → computer switches are this phone's `send` half; computer → phone ones its `allow` half.
+    private val items = listOf(
+        Item("Clipboard", Dir("clipboard", "What you copy here can be pasted on the computer."), Dir("clipboard", "What is copied on the computer can be pasted here.")),
+        Item("Notifications", Dir("notifications", "This phone's notifications show on the computer; dismiss and reply from there.", "notifications"),
+            Dir("notifications", "The computer's notifications show here.", "post")),
+        Item("Files", Dir("files", "Browse the computer's shared folders from this phone."), Dir("files", "The computer can browse, fetch and add files in this phone's storage.", "files")),
+        Item("Screen", Dir("screen", "See the computer's screen here."), Dir("screen", "The computer can see this phone's screen. Android asks you each time.")),
+        Item("Control", Dir("input", "Use this phone as the computer's touchpad and keyboard."), Dir("control", "The computer can tap, swipe and type on this phone.", "control")),
+        Item("Links and shared files", Dir("open", "Share links, text and files to the computer."), Dir("open", "Links and text sent from the computer show up here.", "post")),
+        Item("Text messages", null, Dir("sms", "The computer can read and send texts.", "sms")),
+        Item("Contacts", null, Dir("contacts", "The computer can show names for numbers.", "contacts")),
+        Item("Calls", null, Dir("calls", "The computer sees who is calling and can answer, hang up and dial.", "calls")),
+        Item("Ring", null, Dir("ring", "The computer can make this phone ring so you can find it.")),
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -35,6 +41,17 @@ class DeviceActivity : Activity() {
         peer = intent.getStringExtra("peer") ?: run { finish(); return }
     }
 
+    // The computer changed one of its halves: redraw the notes, staying where the user was.
+    private val uiListener: (String, org.json.JSONObject?) -> Unit = { topic, _ ->
+        if (topic == "info") {
+            val y = (findViewById<View>(android.R.id.content) as? android.view.ViewGroup)?.getChildAt(0)?.scrollY ?: 0
+            render()
+            (findViewById<View>(android.R.id.content) as? android.view.ViewGroup)?.getChildAt(0)?.let { v -> v.post { v.scrollTo(0, y) } }
+        }
+    }
+    override fun onStart() { super.onStart(); Hub.listeners += uiListener }
+    override fun onStop() { Hub.listeners -= uiListener; super.onStop() }
+
     override fun onResume() { super.onResume(); render() }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) { render() }
 
@@ -42,27 +59,48 @@ class DeviceActivity : Activity() {
         val p = Hub.peers.firstOrNull { it.id == peer } ?: run { finish(); return }
         val rec = Hub.call("op" to "peer", "peer" to peer)
         val allow = rec.optJSONObject("allow")
+        val sendMap = rec.optJSONObject("send")
         val col = page(look, p.name, if (p.up) "Connected · ${rungName(p.rung)}" else "Not connected right now")
 
-        col.add(look.text("What this desktop may do", 13f, look.dim, true), top = 22)
+        col.add(look.text("What goes which way", 13f, look.dim, true), top = 22)
+        col.add(look.text("Each direction has a switch here and one on the computer. Something flows only when both are on.", 13f, look.dim), top = 4)
+        Perms.restrictedHelp(this, look)?.let { col.add(it, top = 10) }
         val c = look.card().apply { setPadding(look.dp(16), look.dp(4), look.dp(16), look.dp(4)) }
-        for ((i, f) in features.withIndex()) {
-            val perm = Perms.all.firstOrNull { it.key == f[3] }
-            val granted = perm?.granted?.invoke(this) ?: true
-            val row = look.row().apply { setPadding(0, look.dp(10), 0, look.dp(10)) }
-            val texts = look.column()
-            texts.add(look.text(f[1], 15f, look.ink, true))
-            texts.add(look.text(f[2], 13f, look.dim), top = 2)
-            if (!granted) texts.add(look.text("Android has not allowed this yet.", 13f, look.warn), top = 2)
-            row.add(texts, 0, WRAP, 1f)
-            if (!granted) row.add(look.button("Allow") { perm!!.ask(this) }, WRAP, left = 8)
-            val sw = Switch(this).apply { isChecked = allow?.optBoolean(f[0], true) ?: true }
-            sw.setOnCheckedChangeListener { _, on ->
-                Hub.io.execute { Hub.call("op" to "allow", "peer" to peer, "key" to f[0], "value" to on); Hub.sendInfo(peer) }
+        for ((i, item) in items.withIndex()) {
+            val block = look.column().apply { setPadding(0, look.dp(12), 0, look.dp(10)) }
+            block.add(look.text(item.title, 15f, look.ink, true))
+            fun dirRow(d: Dir, toComputer: Boolean) {
+                val perm = Perms.all.firstOrNull { it.key == d.perm }
+                val granted = perm?.granted?.invoke(this) ?: true
+                val on = (if (toComputer) sendMap else allow)?.optBoolean(d.key, true) ?: true
+                val remoteOn = if (toComputer) Hub.remoteAllows(peer, d.key) else Hub.remoteSends(peer, d.key)
+                val row = look.row().apply { setPadding(0, look.dp(6), 0, look.dp(2)) }
+                val texts = look.column()
+                texts.add(look.text(if (toComputer) "Phone → computer" else "Computer → phone", 13f, look.accent, true))
+                texts.add(look.text(d.what, 13f, look.dim), top = 1)
+                if (!granted) texts.add(look.text("Android has not allowed this yet.", 13f, look.warn), top = 2)
+                val note = look.text("Off on the computer", 13f, look.warn)
+                note.visibility = if (on && !remoteOn) View.VISIBLE else View.GONE
+                texts.add(note, top = 2)
+                row.add(texts, 0, WRAP, 1f)
+                if (!granted) row.add(look.button("Allow") { perm!!.ask(this) }, WRAP, left = 8)
+                val sw = Switch(this).apply { isChecked = on; contentDescription = "${item.title}, ${if (toComputer) "phone to computer" else "computer to phone"}" }
+                sw.setOnCheckedChangeListener { _, v ->
+                    note.visibility = if (v && !remoteOn) View.VISIBLE else View.GONE
+                    Hub.io.execute {
+                        Hub.call("op" to (if (toComputer) "sendto" else "allow"), "peer" to peer, "key" to d.key, "value" to v)
+                        Hub.sendInfo(peer)
+                        if (toComputer && d.key == "notifications") NotifService.syncTo(peer)
+                        if (!toComputer && d.key == "notifications" && !v) FromDesktop.clear(peer)
+                    }
+                }
+                row.add(sw, WRAP, left = 8)
+                block.add(row)
             }
-            row.add(sw, WRAP, left = 8)
-            c.add(row)
-            if (i < features.size - 1) c.add(View(this).apply { setBackgroundColor(look.line) }, FILL, 1)
+            item.toComputer?.let { dirRow(it, true) }
+            item.toPhone?.let { dirRow(it, false) }
+            c.add(block)
+            if (i < items.size - 1) c.add(View(this).apply { setBackgroundColor(look.line) }, FILL, 1)
         }
         col.add(c, top = 8)
 

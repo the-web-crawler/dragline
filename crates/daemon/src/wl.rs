@@ -2,7 +2,7 @@
 //! owns a connection and a thread; commands reach it through a channel plus a pipe
 //! that wakes its poll loop.
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{bail, anyhow, Context, Result};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use wayland_client::{Connection, EventQueue};
 
@@ -37,7 +37,20 @@ pub fn connect() -> Result<Connection> {
         let stream = std::os::unix::net::UnixStream::connect(&path).with_context(|| format!("connecting to {}", path.display()))?;
         return Connection::from_socket(stream).map_err(|e| anyhow!("wayland: {e}"));
     }
-    Connection::connect_to_env().map_err(|e| anyhow!("no Wayland session: {e}"))
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return Connection::connect_to_env().map_err(|e| anyhow!("no Wayland session: {e}"));
+    }
+    // Started by the service manager before the compositor exported its socket name:
+    // look for the socket instead of giving up.
+    let dir = std::env::var("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
+    let mut names: Vec<_> = std::fs::read_dir(&dir)?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("wayland-") && !n.ends_with(".lock")).collect();
+    names.sort();
+    for n in names {
+        if let Ok(stream) = std::os::unix::net::UnixStream::connect(std::path::Path::new(&dir).join(&n)) {
+            return Connection::from_socket(stream).map_err(|e| anyhow!("wayland: {e}"));
+        }
+    }
+    bail!("no Wayland session")
 }
 
 /// Dispatches events and waits. Returns `Ok(true)` when woken by the [`Waker`] or the

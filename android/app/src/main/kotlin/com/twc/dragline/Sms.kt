@@ -20,7 +20,9 @@ import java.util.concurrent.ConcurrentHashMap
 
 /** Text messages: the phone's own SMS/MMS store, read for the desktop; sending through the phone's radio. */
 object Sms {
-    private val names = ConcurrentHashMap<String, String>()
+    private val canonical = ConcurrentHashMap<String, String>()
+    /** The last conversation list and the limit it was built with; dropped when a message arrives or changes. */
+    @Volatile private var threadsMemo: Pair<Int, JSONArray>? = null
     private var lastSmsId = -1L
     private var lastMmsId = -1L
     private var observer: ContentObserver? = null
@@ -28,15 +30,36 @@ object Sms {
 
     // ---- contacts ----
 
+    // Names come from one pass over the address book, kept for a few minutes: asking
+    // Android about each number separately costs tens of milliseconds a time, which
+    // made a long conversation list take many seconds.
+    @Volatile private var book: Map<String, String>? = null
+    @Volatile private var bookAt = 0L
+    private fun tail(number: String): String = number.filter { it.isDigit() }.takeLast(9)
+
+    private fun loadBook(): Map<String, String> {
+        val now = android.os.SystemClock.elapsedRealtime()
+        book?.let { if (now - bookAt < 5 * 60_000) return it }
+        val m = HashMap<String, String>()
+        try {
+            val cols = arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER)
+            Hub.app.contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI, cols, null, null, null)?.use { c ->
+                while (c.moveToNext()) {
+                    val t = tail(c.getString(1) ?: continue)
+                    if (t.length >= 5) m.putIfAbsent(t, c.getString(0) ?: continue)
+                }
+            }
+        } catch (e: Exception) {}
+        book = m; bookAt = now
+        return m
+    }
+
     fun nameOf(number: String): String? {
         if (number.isEmpty() || !Perms.contacts(Hub.app)) return null
-        names[number]?.let { return it.ifEmpty { null } }
-        val name = try {
-            val uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number))
-            Hub.app.contentResolver.query(uri, arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
-        } catch (e: Exception) { null }
-        names[number] = name ?: ""
-        return name
+        val t = tail(number)
+        // Short codes and sender names are not in anyone's address book.
+        if (t.length < 5) return null
+        return loadBook()[t]
     }
 
     private fun contacts(ctx: Context): JSONArray {
@@ -95,17 +118,32 @@ object Sms {
 
     private fun addressesOf(cr: ContentResolver, recipientIds: String): List<String> =
         recipientIds.split(' ').filter { it.isNotBlank() }.mapNotNull { id ->
-            try {
+            // A recipient id always means the same address, so each is looked up once.
+            canonical[id] ?: try {
                 cr.query(Uri.parse("content://mms-sms/canonical-address/$id"), null, null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
-            } catch (e: Exception) { null }
+            } catch (e: Exception) { null }?.also { canonical[id] = it }
         }
 
     private fun threads(ctx: Context, limit: Int): JSONArray {
+        threadsMemo?.let { if (it.first == limit) return it.second }
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        val out = threadsNow(ctx, limit)
+        Log.i(Hub.TAG, "conversation list: ${out.length()} in ${android.os.SystemClock.elapsedRealtime() - t0} ms")
+        threadsMemo = limit to out
+        return out
+    }
+
+    private fun threadsNow(ctx: Context, limit: Int): JSONArray {
         val cr = ctx.contentResolver
         val out = JSONArray()
         try {
             val uri = Uri.parse("content://mms-sms/conversations?simple=true")
-            cr.query(uri, arrayOf("_id", "date", "message_count", "recipient_ids", "snippet", "read"), null, null, "date DESC")?.use { c ->
+            val cols = arrayOf("_id", "date", "message_count", "recipient_ids", "snippet", "read")
+            // Ask for only as many rows as wanted where the provider allows it; a few
+            // extra cover conversations skipped for having no address.
+            val want = limit.coerceIn(1, 2000) + 20
+            val cursor = try { cr.query(uri, cols, null, null, "date DESC LIMIT $want") } catch (e: Exception) { cr.query(uri, cols, null, null, "date DESC") }
+            cursor?.use { c ->
                 while (c.moveToNext() && out.length() < limit.coerceIn(1, 2000)) {
                     val addrs = addressesOf(cr, c.getString(3) ?: "")
                     if (addrs.isEmpty()) continue
@@ -247,6 +285,7 @@ object Sms {
         lastMmsId = maxId(cr, Telephony.Mms.CONTENT_URI)
         observer = object : ContentObserver(Hub.main) {
             override fun onChange(selfChange: Boolean) {
+                threadsMemo = null
                 Hub.main.removeCallbacks(scan)
                 Hub.main.postDelayed(scan, 400)
             }

@@ -116,6 +116,12 @@ li:hover .rowacts, li:focus-within .rowacts { visibility: visible; }
 .stagebar { display: flex; gap: 8px; padding: 10px 22px; align-items: center; border-bottom: 1px solid var(--rule); flex-wrap: wrap; }
 
 /* Settings */
+.dirs { display: grid; grid-template-columns: minmax(90px, 0.6fr) 1fr 1fr; gap: 12px 18px; align-items: start; }
+.dirs .item { font-weight: 600; padding-top: 1px; }
+.dir { display: flex; gap: 10px; align-items: flex-start; }
+.dir .switch { flex: none; }
+.dir label { cursor: pointer; }
+@media (max-width: 620px) { .dirs { grid-template-columns: 1fr; } .dirs > .soft, .dirs > div:empty { display: none; } }
 .card { border: 1px solid var(--rule); border-radius: var(--r); padding: 16px 18px; margin-bottom: 16px; max-width: 760px; }
 .card > h2 { margin-bottom: 10px; }
 .switches { display: grid; grid-template-columns: 1fr auto; gap: 10px 18px; align-items: center; }

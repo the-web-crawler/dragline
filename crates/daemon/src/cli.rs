@@ -150,7 +150,8 @@ pub fn run(cmd: Cmd) -> Result<()> {
         Cmd::Open => {
             let v = api("POST", "/api/login", Some(&json!({})))?;
             let url = v["url"].as_str().context("no url")?;
-            if std::process::Command::new("xdg-open").arg(url).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().is_err() {
+            let window = api("GET", "/api/state", None).ok().and_then(|s| s["config"]["window"].as_bool()).unwrap_or(true);
+            if !launch(url, window) {
                 println!("Open this within a minute:\n{url}");
             }
             Ok(())
@@ -176,6 +177,15 @@ pub fn run(cmd: Cmd) -> Result<()> {
             let (id, name) = device(&api("GET", "/api/state", None)?, Some(&d))?;
             api("POST", "/api/unpair", Some(&json!({ "peer": id })))?;
             println!("Forgot {name}.");
+            Ok(())
+        }
+        Cmd::Link { url, device: d } => {
+            if !(url.starts_with("https://") || url.starts_with("http://")) {
+                bail!("Only http and https links can be sent.");
+            }
+            let (id, name) = device(&api("GET", "/api/state", None)?, d.as_deref())?;
+            api("POST", "/api/send", Some(&json!({ "peer": id, "msg": { "t": "share", "url": url }, "ttl": 300 })))?;
+            println!("Sent to {name}.");
             Ok(())
         }
         Cmd::Ring { device: d, stop } => {
@@ -275,30 +285,60 @@ pub fn run(cmd: Cmd) -> Result<()> {
 
 fn service(action: &str) -> Result<()> {
     let exe = std::env::current_exe()?;
-    let unit = format!(
-        "[Unit]\nDescription=Dragline: phone and computer, connected\nAfter=graphical-session.target network-online.target\nPartOf=graphical-session.target\n\n[Service]\nExecStart={} daemon\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=graphical-session.target\n",
-        exe.display()
-    );
-    let path = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| config::home().join(".config")).join("systemd/user/dragline.service");
+    // Started with the login session rather than the graphical one: plenty of
+    // compositors (sway, Hyprland) never announce a graphical session to systemd.
+    // The daemon waits for the compositor by itself.
+    let unit = format!("[Unit]\nDescription=Dragline: phone and computer, connected\nAfter=network-online.target\n\n[Service]\nExecStart={} daemon\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=default.target\n", exe.display());
+    let desktop = format!("[Desktop Entry]\nType=Application\nName=Dragline\nGenericName=Phone link\nComment=Messages, calls, notifications, files and screen of your phone\nExec={} open\nIcon=dragline\nTerminal=false\nCategories=Network;Utility;\nKeywords=phone;android;sms;clipboard;notifications;\nStartupNotify=false\n", exe.display());
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).context("HOME is not set")?;
+    let data = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| home.join(".local/share"));
+    let path = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| home.join(".config")).join("systemd/user/dragline.service");
+    let entry = data.join("applications/dragline.desktop");
+    let icon = data.join("icons/hicolor/scalable/apps/dragline.svg");
     let systemctl = |args: &[&str]| std::process::Command::new("systemctl").arg("--user").args(args).status().map(|s| s.success()).unwrap_or(false);
     match action {
         "print" => print!("{unit}"),
         "install" => {
-            std::fs::create_dir_all(path.parent().unwrap())?;
-            std::fs::write(&path, unit)?;
+            for (p, text) in [(&path, unit.as_str()), (&entry, desktop.as_str()), (&icon, include_str!("../web/icon.svg"))] {
+                std::fs::create_dir_all(p.parent().unwrap())?;
+                std::fs::write(p, text)?;
+            }
+            let _ = std::process::Command::new("update-desktop-database").arg(entry.parent().unwrap()).status();
             systemctl(&["daemon-reload"]);
-            if systemctl(&["enable", "--now", "dragline.service"]) {
-                println!("Installed and started. Dragline now starts with your session.\nLogs: journalctl --user -u dragline -f");
+            // `reenable` moves an older install to the new start-up target.
+            systemctl(&["reenable", "dragline.service"]);
+            if systemctl(&["restart", "dragline.service"]) {
+                println!("Installed and started. Dragline now starts when you log in, shows in the tray, and is in your app launcher.\nLogs: journalctl --user -u dragline -f");
             } else {
                 println!("Wrote {}. Start it with: systemctl --user enable --now dragline", path.display());
             }
         }
         _ => {
             systemctl(&["disable", "--now", "dragline.service"]);
-            let _ = std::fs::remove_file(&path);
+            for p in [&path, &entry, &icon] {
+                let _ = std::fs::remove_file(p);
+            }
             systemctl(&["daemon-reload"]);
-            println!("Removed the service. Pairings and settings are kept in {}.", config::config_dir().display());
+            println!("Removed the service and launcher entry. Pairings and settings are kept in {}.", config::config_dir().display());
         }
     }
     Ok(())
+}
+
+/// Opens `url` in Dragline's own window when a Chromium-family browser is installed
+/// (and `window` is on), otherwise in the default browser. The window has its own
+/// browser profile under the config directory, so it keeps its login and nothing else.
+pub fn launch(url: &str, window: bool) -> bool {
+    use std::process::{Command, Stdio};
+    let quiet = |c: &mut Command| c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok();
+    if window {
+        let profile = config::config_dir().join("window");
+        for bin in ["google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "brave-browser", "microsoft-edge-stable", "vivaldi-stable"] {
+            let found = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file())).unwrap_or(false);
+            if found && quiet(Command::new(bin).arg(format!("--app={url}")).arg(format!("--user-data-dir={}", profile.display())).args(["--class=dragline", "--no-first-run", "--no-default-browser-check"])) {
+                return true;
+            }
+        }
+    }
+    quiet(Command::new("xdg-open").arg(url))
 }

@@ -92,6 +92,7 @@ mod tests {
             relays: vec!["relay.example.org".into()],
             paired_at: 0,
             allow: Default::default(),
+            send: Default::default(),
         };
         let c = candidates(&peer, Some("192.168.1.9:1".parse().unwrap()), true, &["relay.example.org".into()]);
         let rungs: Vec<Rung> = c.iter().map(|c| c.rung).collect();

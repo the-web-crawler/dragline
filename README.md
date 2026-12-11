@@ -17,15 +17,31 @@ Reliability is the thing it optimises for; see [How it stays connected](#how-it-
 | Clipboard | Copy on the phone, paste on the computer | Copy on the computer, paste on the phone |
 | Text messages | | Read and send SMS, read MMS, from the web UI or `dragline sms` |
 | Calls | Incoming calls appear as a notification with Answer, Decline and Silence | Dial, answer and hang up; call log |
-| Notifications | Mirrored as desktop notifications with their actions and inline reply | Dismissing here dismisses there |
+| Notifications | Mirrored as desktop notifications with their actions and inline reply; dismissing here dismisses there | The computer's notifications on the phone (off until you switch it on) |
 | Pointer and keyboard | Trackpad with acceleration, tap, drag, two-finger scroll and right-click; full keyboard including Unicode | Tap, swipe, type and press Back/Home from the mirrored screen |
 | Files | Browse the folders the computer shares | Browse the phone's storage; resumable transfers both ways |
 | Screen | The computer's screen on the phone (H.264) | The phone's screen in the browser |
-| Also | Share links and files to the computer | Ring a lost phone, battery level, a waybar module |
+| Also | Share links and files to the computer | Send links to the phone, ring a lost phone, battery level, a tray icon, a waybar module |
 
-Every one of these is a per-device switch on the side that is being acted on. A phone
-can be allowed to send notifications but not to move the pointer, and the phone decides
-separately what the computer may do to it.
+### Every direction has its own switch
+
+Each item can run both ways, one way, or not at all. Both devices show the same list
+with a switch per direction:
+
+| Item | Phone → computer | Computer → phone |
+|---|---|---|
+| Clipboard | ✓ | ✓ |
+| Notifications | ✓ | ✓ (off by default) |
+| Files | the phone browses the computer | the computer browses the phone |
+| Screen | the phone views the computer | the computer views the phone |
+| Control | touchpad and keyboard | tap and type on the phone |
+| Links | ✓ | ✓ |
+| Text messages, calls, contacts, ring | | ✓ |
+
+A direction works only when the sending device is set to send and the receiving
+device is set to accept, and each device changes only its own half. So neither device
+can switch on something the other has refused, and when a direction is off on the
+other side the switch says so.
 
 ## Install
 
@@ -33,9 +49,14 @@ separately what the computer may do to it.
 
 ```sh
 cargo install --path crates/daemon     # installs the `dragline` binary
-dragline service install               # optional: start with your session (systemd user unit)
-dragline open                          # opens the web UI
+dragline service install               # start at login, add the tray icon and the app launcher entry
+dragline open                          # opens Dragline's window
 ```
+
+`dragline open` (or the launcher entry, or a click on the tray icon) opens Dragline in
+its own window when Chrome, Chromium, Brave, Edge or Vivaldi is installed, and in a
+browser tab otherwise. Set `window = false` in `config.toml` to always use a tab. The
+tray icon needs a bar with a tray (waybar's `tray` module, for instance).
 
 Building needs a C++ compiler (the H.264 encoder is built from source). Without the
 service, run `dragline daemon` yourself.
@@ -51,6 +72,17 @@ cd android && ./build-rust.sh && ./gradlew assembleRelease
 Needs a full JDK 17 or newer (not just a JRE), the Android SDK and NDK, `cargo-ndk`, and
 the Android Rust targets. For a signed build, put `storeFile`, `storePassword`,
 `keyAlias` and `keyPassword` in `android/keystore.properties`.
+
+#### If Android will not let you grant a permission
+
+Android treats apps installed from an APK as restricted: the switches for notification
+access and accessibility are greyed out, or a "Restricted setting" message appears.
+To lift that for Dragline:
+
+1. Try to turn the permission on once, so Android registers the attempt.
+2. Open Settings → Apps → Dragline (the app has a button for this).
+3. Tap ⋮ in the top right corner and choose **Allow restricted settings**.
+4. Go back and turn the permission on.
 
 ### Pair
 
@@ -111,11 +143,14 @@ Then add `relays = ["relay.example.org:47123#some-secret"]` to the computer's
   works once; a wrong guess burns it. Someone watching the network learns nothing, and
   someone in the middle gets one guess in a hundred million.
 - Relays and network broadcasts are untrusted. The relay cannot read or alter traffic.
-- The web UI listens on `127.0.0.1` only, needs a token (handed over by `dragline open`),
+- The computer's interface is served on `127.0.0.1` only, needs a token (handed over by `dragline open`),
   and checks `Host` and `Origin` so other web pages cannot talk to it.
 - File access is limited to folders you list, with symlink escapes refused. By default
   the computer shares Downloads, Documents, Pictures, Music and Videos, not your home
   directory. Clipboard entries marked as secrets by password managers are not sent.
+- The computer remembers the phone's conversation list, contacts and call log in memory
+  only, to show them at once; nothing of the phone's is written to the computer's disk
+  except files you transfer and notification icons.
 - Keys and the pairing list are stored with mode 0600 under `~/.config/dragline`.
 
 Dragline has not had an independent security review.
@@ -130,6 +165,7 @@ dragline clip              send the clipboard now
 dragline sms NUMBER TEXT   send a text message
 dragline send FILE...      send files to the phone
 dragline ls / get          list and fetch files from the phone
+dragline link URL          open a web link on the phone
 dragline ring [--stop]     make the phone ring
 dragline usb               set up the USB rung (needs adb)
 dragline waybar            JSON for a waybar custom module

@@ -33,3 +33,4 @@ wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 openh264 = "0.6"
 libc = "0.2"
 futures-util = "0.3"
+ksni = "0.3"

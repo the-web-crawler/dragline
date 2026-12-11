@@ -103,3 +103,42 @@ Phone switches: `clipboard`, `notifications`, `sms`, `calls`, `contacts`, `files
 | `t` | Direction | Fields | Meaning |
 |---|---|---|---|
 | `error` | desktop → phone | `about` (feature, e.g. `input`), `detail` | Something the phone asked for with a one-way message could not be done, for instance pointer control on a desktop without the needed Wayland protocols. Shown to the user; no reply. |
+
+## Directions
+
+Every item has up to two directions, and each direction has two halves: the sender's
+`send` switch and the receiver's `allow` switch, both stored per peer on the device
+they belong to. Something flows A → B only when A's `send[item]` and B's `allow[item]`
+are both on. A device only ever changes its own halves. A missing key means the default.
+
+Each side reports its halves in `info`, as `allow` and `send` objects of booleans, and
+sends `info` again whenever one changes, so both UIs can say "off on the other device".
+
+| Item | Phone → computer | Computer → phone |
+|---|---|---|
+| Clipboard | phone `send.clipboard`, computer `allow.clipboard` | computer `send.clipboard`, phone `allow.clipboard` |
+| Notifications | phone `send.notifications`, computer `allow.notifications` | computer `send.notifications` (default **off**), phone `allow.notifications` |
+| Files | phone `send.files` (browse the computer), computer `allow.files` | computer `send.files` (browse the phone), phone `allow.files` |
+| Screen | phone `send.screen` (view the computer), computer `allow.screen` | computer `send.screen` (view the phone), phone `allow.screen` |
+| Control | phone `send.input` (touchpad, keyboard), computer `allow.input` | computer `send.control` (tap, type), phone `allow.control` |
+| Links and shared files | phone `send.open`, computer `allow.open` | computer `send.open`, phone `allow.open` |
+| Text messages | | computer `send.sms`, phone `allow.sms` |
+| Calls | | computer `send.calls`, phone `allow.calls` |
+| Contacts | | computer `send.contacts`, phone `allow.contacts` |
+| Ring | | computer `send.ring`, phone `allow.ring` |
+
+A sender whose `send` half is off does not send, and hides or disables that part of
+its UI. A receiver whose `allow` half is off ignores one-way messages and answers
+requests with `denied`.
+
+### Computer → phone notifications
+
+Same messages as the other direction, with the roles swapped: the computer sends
+`notif.post` `{key, app, title, text, time}` and `notif.remove` `{key}`; the phone shows
+them and sends `notif.dismiss` `{key}` when the user swipes one away, which closes it
+on the computer. Notifications that Dragline itself put up are never sent back.
+
+### Computer → phone links
+
+`share` `{url}` or `{text}` from the computer: the phone opens the link (or copies the
+text and shows it) when `allow.open` is on.

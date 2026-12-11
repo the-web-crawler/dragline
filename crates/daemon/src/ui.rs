@@ -132,6 +132,8 @@ async fn index(State(ui): S, headers: HeaderMap) -> Response {
 #[derive(Deserialize)]
 struct AuthQ {
     c: String,
+    #[serde(default)]
+    to: String,
 }
 
 /// Trades a one-time code (from `dragline open`) for the session cookie.
@@ -145,13 +147,15 @@ async fn auth(State(ui): S, Query(q): Query<AuthQ>) -> Response {
         return (StatusCode::UNAUTHORIZED, "This link has expired. Run `dragline open` again.").into_response();
     }
     let cookie = format!("dragline={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000", ui.app.token);
-    ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response()
+    ([(header::SET_COOKIE, cookie)], Redirect::to(&if q.to.chars().all(|c| c.is_ascii_lowercase()) && !q.to.is_empty() { format!("/#{}", q.to) } else { "/".to_string() })).into_response()
 }
 
-async fn login(State(ui): S) -> Json<Value> {
+async fn login(State(ui): S, body: Option<Json<Value>>) -> Json<Value> {
     let code = hex::encode(rand::random::<[u8; 16]>());
     ui.logins.lock().unwrap().insert(code.clone(), Instant::now() + Duration::from_secs(60));
-    Json(json!({ "url": format!("http://127.0.0.1:{}/auth?c={}", ui.port, code) }))
+    // An optional section to land on; letters only, so it cannot smuggle anything.
+    let to = body.as_ref().and_then(|b| b.get("to")).and_then(Value::as_str).filter(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_lowercase())).map(|t| format!("&to={t}")).unwrap_or_default();
+    Json(json!({ "url": format!("http://127.0.0.1:{}/auth?c={}{}", ui.port, code, to) }))
 }
 
 async fn state(State(ui): S) -> Json<Value> {
@@ -194,6 +198,9 @@ fn class_of(v: &Value) -> Class {
 async fn send(State(ui): S, Json(v): Json<Value>) -> Response {
     let (Some(peer), Some(msg)) = (v.get("peer").and_then(Value::as_str), v.get("msg")) else { return bad("missing peer or msg") };
     let Some(p) = ui.app.node.peer(peer) else { return bad("no such device") };
+    if let Err(e) = ui.app.gate(peer, msg.get("t").and_then(Value::as_str).unwrap_or("")) {
+        return bad(e);
+    }
     match p.send(&Msg::from_head(msg.clone()), class_of(&v)) {
         Ok(()) => Json(json!({})).into_response(),
         Err(e) => bad(e),
@@ -203,6 +210,7 @@ async fn send(State(ui): S, Json(v): Json<Value>) -> Response {
 async fn do_request(ui: &Ui, v: &Value) -> Result<Msg, String> {
     let (Some(peer), Some(msg)) = (v.get("peer").and_then(Value::as_str), v.get("msg")) else { return Err("missing peer or msg".into()) };
     let p = ui.app.node.peer(peer).ok_or("no such device")?;
+    ui.app.gate(peer, msg.get("t").and_then(Value::as_str).unwrap_or(""))?;
     let timeout = Duration::from_millis(v.get("timeout").and_then(Value::as_u64).unwrap_or(15_000).clamp(500, 120_000));
     p.request(Msg::from_head(msg.clone()), timeout).await.map_err(|e| e.to_string())
 }
@@ -273,6 +281,9 @@ fn disposition(name: &str, inline: bool) -> String {
 /// Streams a file from the phone to the browser.
 async fn file(State(ui): S, Query(q): Query<FileQ>) -> Response {
     let Some(peer) = ui.app.node.peer(&q.peer) else { return bad("no such device") };
+    if let Err(e) = ui.app.gate(&q.peer, "fs.") {
+        return bad(e);
+    }
     let first = match steady(&peer, &Msg::new("fs.read").with("path", q.path.clone()).with("off", 0u64).with("len", CHUNK as u64), false).await {
         Ok(m) => m,
         Err(e) => return (StatusCode::NOT_FOUND, format!("{e:#}")).into_response(),
@@ -320,6 +331,9 @@ async fn file(State(ui): S, Query(q): Query<FileQ>) -> Response {
 /// Streams a browser upload to the phone, a chunk at a time.
 async fn upload(State(ui): S, Query(q): Query<FileQ>, body: Body) -> Response {
     let Some(peer) = ui.app.node.peer(&q.peer) else { return bad("no such device") };
+    if let Err(e) = ui.app.gate(&q.peer, "fs.") {
+        return bad(e);
+    }
     let mut stream = body.into_data_stream();
     let mut buf = BytesMut::new();
     let mut off = 0u64;
@@ -351,6 +365,9 @@ async fn upload(State(ui): S, Query(q): Query<FileQ>, body: Body) -> Response {
 async fn push(State(ui): S, Json(v): Json<Value>) -> Response {
     let (Some(peer), Some(local), Some(remote)) = (v.get("peer").and_then(Value::as_str), v.get("local").and_then(Value::as_str), v.get("remote").and_then(Value::as_str)) else { return bad("missing peer, local or remote") };
     let Some(p) = ui.app.node.peer(peer) else { return bad("no such device") };
+    if let Err(e) = ui.app.gate(peer, "fs.") {
+        return bad(e);
+    }
     match dragline_core::fs::upload(&p, std::path::Path::new(local), remote, |_, _| {}).await {
         Ok(n) => Json(json!({ "size": n })).into_response(),
         Err(e) => bad(format!("{e:#}")),
@@ -361,6 +378,9 @@ async fn push(State(ui): S, Json(v): Json<Value>) -> Response {
 async fn pull(State(ui): S, Json(v): Json<Value>) -> Response {
     let (Some(peer), Some(local), Some(remote)) = (v.get("peer").and_then(Value::as_str), v.get("local").and_then(Value::as_str), v.get("remote").and_then(Value::as_str)) else { return bad("missing peer, local or remote") };
     let Some(p) = ui.app.node.peer(peer) else { return bad("no such device") };
+    if let Err(e) = ui.app.gate(peer, "fs.") {
+        return bad(e);
+    }
     match dragline_core::fs::download(&p, remote, std::path::Path::new(local), |_, _| {}).await {
         Ok(n) => Json(json!({ "size": n })).into_response(),
         Err(e) => bad(format!("{e:#}")),
@@ -377,12 +397,16 @@ async fn clip(State(ui): S, Json(v): Json<Value>) -> Response {
 
 async fn allow(State(ui): S, Json(v): Json<Value>) -> Response {
     let (Some(peer), Some(feature), Some(value)) = (v.get("peer").and_then(Value::as_str), v.get("feature").and_then(Value::as_str), v.get("value").and_then(Value::as_bool)) else { return bad("missing peer, feature or value") };
-    if !app::FEATURES.contains(&feature) {
+    // `dir` picks the half: what the phone may do here ("allow", the default) or what
+    // this computer does towards the phone ("send").
+    let send = v.get("dir").and_then(Value::as_str) == Some("send");
+    if !(if send { &app::SENDS[..] } else { &app::FEATURES[..] }).contains(&feature) {
         return bad("unknown feature");
     }
     ui.app.node.store().update(peer, |r| {
-        r.allow.insert(feature.to_string(), value);
+        if send { &mut r.send } else { &mut r.allow }.insert(feature.to_string(), value);
     });
+    ui.app.tell_info(peer);
     ui.app.emit_peers();
     Json(json!({})).into_response()
 }
@@ -464,7 +488,7 @@ async fn socket(ui: Arc<Ui>, sock: WebSocket) {
         match v.get("op").and_then(Value::as_str) {
             Some("send") => {
                 if let (Some(peer), Some(msg)) = (v.get("peer").and_then(Value::as_str), v.get("msg")) {
-                    if let Some(p) = ui.app.node.peer(peer) {
+                    if let (Some(p), Ok(())) = (ui.app.node.peer(peer), ui.app.gate(peer, msg.get("t").and_then(Value::as_str).unwrap_or(""))) {
                         let _ = p.send(&Msg::from_head(msg.clone()), class_of(&v));
                     }
                 }
@@ -473,8 +497,31 @@ async fn socket(ui: Arc<Ui>, sock: WebSocket) {
                 let (ui, out) = (ui.clone(), out_tx.clone());
                 tokio::spawn(async move {
                     let n = v.get("n").cloned().unwrap_or(Value::Null);
+                    // A remembered answer goes out at once; the real one follows as
+                    // "fresh" if it turns out different.
+                    let key = match (v.get("peer").and_then(Value::as_str), v.get("msg")) {
+                        (Some(peer), Some(msg)) if app::cacheable(msg) => Some((peer.to_string(), msg.to_string())),
+                        _ => None,
+                    };
+                    let had = key.as_ref().and_then(|k| ui.app.answers.lock().unwrap().get(k).cloned());
+                    if let Some(old) = &had {
+                        let _ = out.send(Message::Text(json!({ "ev": "reply", "n": n, "msg": old, "cached": true }).to_string().into())).await;
+                    }
                     let reply = match do_request(&ui, &v).await {
-                        Ok(m) => json!({ "ev": "reply", "n": n, "msg": m.head }),
+                        Ok(m) => {
+                            let ok = m.head.get("err").is_none();
+                            let head = app::strip(m.head);
+                            if let (Some(k), true) = (&key, ok) {
+                                ui.app.answers.lock().unwrap().insert(k.clone(), head.clone());
+                            }
+                            match &had {
+                                Some(old) if *old == head || !ok => return,
+                                Some(_) => json!({ "ev": "fresh", "n": n, "msg": head }),
+                                None => json!({ "ev": "reply", "n": n, "msg": head }),
+                            }
+                        }
+                        // The remembered answer stands when the phone cannot be asked.
+                        Err(_) if had.is_some() => return,
                         Err(e) => json!({ "ev": "reply", "n": n, "err": e }),
                     };
                     let _ = out.send(Message::Text(reply.to_string().into())).await;

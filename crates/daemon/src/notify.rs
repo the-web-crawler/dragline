@@ -117,6 +117,16 @@ impl Notifier {
         Ok(Notifier { inner })
     }
 
+    /// This connection's name on the bus, to tell our own notifications from others'.
+    pub fn bus_name(&self) -> String {
+        self.inner.proxy.inner().connection().unique_name().map(|n| n.to_string()).unwrap_or_default()
+    }
+
+    /// Closes any notification on this desktop, not only ours.
+    pub async fn close_id(&self, id: u32) {
+        let _ = self.inner.proxy.close_notification(id).await;
+    }
+
     pub fn has_inline_reply(&self) -> bool {
         self.inner.kde_reply
     }

@@ -51,6 +51,35 @@ object Perms {
         }
     }
 
+    /**
+     * Android 13 and later hold back notification access and accessibility from apps
+     * that were not installed from a store, until the user lifts that in App info.
+     * True when that block is (or may be) in the way.
+     */
+    fun restricted(ctx: Context): Boolean {
+        if (Build.VERSION.SDK_INT < 33) return false
+        if (notificationListener(ctx) && accessibility(ctx)) return false
+        return try {
+            val ops = ctx.getSystemService(android.app.AppOpsManager::class.java)
+            ops.unsafeCheckOpNoThrow("android:access_restricted_settings", android.os.Process.myUid(), ctx.packageName) != android.app.AppOpsManager.MODE_ALLOWED
+        } catch (e: Exception) { true }
+    }
+
+    /** The explanation and the way out, or null when nothing is held back. */
+    fun restrictedHelp(a: Activity, look: Look): android.view.View? {
+        if (!restricted(a)) return null
+        val c = look.card()
+        c.add(look.text("If Android says “Restricted setting”", 15f, look.ink, true))
+        c.add(look.text("Android blocks “Read notifications” and “Accessibility service” for apps installed from a file until you lift it, once:\n" +
+            "1. Tap Allow on one of them and try to switch Dragline on, so Android shows the “Restricted setting” message.\n" +
+            "2. Open App info below, tap ⋮ at the top right, then “Allow restricted settings”.\n" +
+            "3. Come back and tap Allow again.", 13f, look.dim), top = 6)
+        c.add(look.button("Open App info") {
+            try { a.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${a.packageName}"))) } catch (e: Exception) {}
+        }, WRAP, top = 10)
+        return c
+    }
+
     val all: List<Perm> = listOf(
         Perm("battery", "Run in the background", "So Android does not cut the connection when the screen is off.", ::batteryExempt) {
             open(it, Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, true)

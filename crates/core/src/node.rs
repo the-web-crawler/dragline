@@ -458,6 +458,7 @@ impl Node {
             relays: info.relays,
             paired_at: now_secs(),
             allow: Default::default(),
+            send: Default::default(),
         };
         self.adopt(rec.clone());
         Ok(rec)
@@ -555,6 +556,7 @@ impl Node {
                     relays: info.relays,
                     paired_at: now_secs(),
                     allow: Default::default(),
+            send: Default::default(),
                 };
                 self.adopt(rec);
                 Ok(())

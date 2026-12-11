@@ -118,6 +118,7 @@
         </receiver>
         <receiver android:name=".SmsStatus" android:exported="false" />
         <receiver android:name=".RingStop" android:exported="false" />
+        <receiver android:name=".FromDesktopReceiver" android:exported="false" />
 
         <provider android:name=".FileShareProvider" android:authorities="${applicationId}.files"
             android:exported="false" android:grantUriPermissions="true" />

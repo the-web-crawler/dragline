@@ -25,6 +25,9 @@ pub struct Config {
     pub keyboard: Keyboard,
     pub screen: Screen,
     pub notifications: Notifications,
+    /// Open Dragline in its own window (needs a Chromium-family browser) instead of
+    /// a tab in the default browser.
+    pub window: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -103,6 +106,7 @@ impl Default for Config {
             keyboard: Keyboard::default(),
             screen: Screen::default(),
             notifications: Notifications::default(),
+            window: true,
         }
     }
 }

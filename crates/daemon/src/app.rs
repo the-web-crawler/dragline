@@ -49,9 +49,45 @@ pub struct App {
     inject_error: Mutex<Option<String>>,
     casts: Mutex<HashMap<String, Arc<Capture>>>,
     notifier: Option<Notifier>,
+    /// The phone's last answers to slow, repeatable questions (conversation list,
+    /// contacts, call log, a conversation's latest page), by peer and request. Kept in
+    /// memory only: nothing of the phone's is written to this computer's disk.
+    pub answers: Mutex<HashMap<(String, String), Value>>,
 }
 
+/// Requests whose last answer is worth showing at once while a fresh one is fetched.
+pub fn cacheable(msg: &Value) -> bool {
+    match msg.get("t").and_then(Value::as_str) {
+        Some("sms.threads" | "contacts.list" | "call.log") => true,
+        // Only a conversation's newest page; older pages are fetched as they are scrolled to.
+        Some("sms.messages") => msg.get("before").is_none(),
+        _ => false,
+    }
+}
+
+/// What a phone may be allowed to do here (this computer's `allow` halves).
 pub const FEATURES: [&str; 6] = ["clipboard", "notifications", "files", "input", "screen", "open"];
+/// What this computer may do towards a phone (its `send` halves).
+pub const SENDS: [&str; 10] = ["clipboard", "notifications", "files", "screen", "control", "open", "sms", "calls", "contacts", "ring"];
+
+/// Which `send` half governs a message this computer is about to send, if any.
+pub fn send_feature(t: &str) -> Option<&'static str> {
+    Some(match t {
+        "clip.set" => "clipboard",
+        "ring" => "ring",
+        "share" => "open",
+        "notif.post" | "notif.remove" => "notifications",
+        _ if t.starts_with("sms.") => "sms",
+        _ if t.starts_with("call.") => "calls",
+        _ if t.starts_with("contacts.") => "contacts",
+        _ if t.starts_with("fs.") => "files",
+        _ if t.starts_with("pin.") => "control",
+        _ if t.starts_with("screen.") => "screen",
+        _ => return None,
+    })
+}
+
+const WORDS: [(&str, &str); 10] = [("clipboard", "Sending the clipboard is"), ("notifications", "Sending notifications is"), ("files", "Browsing the phone's files is"), ("screen", "Viewing the phone's screen is"), ("control", "Controlling the phone is"), ("open", "Sending links is"), ("sms", "Text messages are"), ("calls", "Calls are"), ("contacts", "Contacts are"), ("ring", "Ringing the phone is")];
 
 impl App {
     pub async fn start(node: Node, cfg: Config, cfg_path: PathBuf, token: String, mut events: mpsc::Receiver<Event>) -> Arc<App> {
@@ -76,18 +112,57 @@ impl App {
             inject_error: Mutex::new(None),
             casts: Mutex::default(),
             notifier,
+            answers: Mutex::default(),
         });
 
-        // Clipboard: tell every connected phone when something is copied here.
+        // Clipboard: tell every connected phone when something is copied here. The
+        // compositor may not be up yet when the session starts us, so keep trying.
         {
-            let a = app.clone();
+            let app = app.clone();
             let rt = tokio::runtime::Handle::current();
-            match Clipboard::start(move |text| {
-                let a = a.clone();
-                rt.spawn(async move { a.clipboard_changed(text) });
-            }) {
-                Ok(c) => *app.clip.lock().unwrap() = Some(c),
-                Err(e) => tracing::warn!("clipboard sync unavailable: {e:#}"),
+            tokio::spawn(async move {
+                let mut said = false;
+                loop {
+                    let (a, rt2) = (app.clone(), rt.clone());
+                    match Clipboard::start(move |text| {
+                        let a = a.clone();
+                        rt2.spawn(async move { a.clipboard_changed(text) });
+                    }) {
+                        Ok(c) => {
+                            *app.clip.lock().unwrap() = Some(c);
+                            app.emit_peers();
+                            break;
+                        }
+                        Err(e) => {
+                            let waiting = format!("{e:#}").contains("no Wayland session");
+                            if !said || !waiting {
+                                tracing::warn!("clipboard sync unavailable{}: {e:#}", if waiting { " for now" } else { "" });
+                                said = true;
+                            }
+                            // A compositor without the protocol will not grow it later.
+                            if !waiting {
+                                break;
+                            }
+                        }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
+            });
+        }
+
+        // This desktop's own notifications, for phones that asked to see them.
+        if let Some(n) = &app.notifier {
+            let (seen_tx, mut seen_rx) = mpsc::unbounded_channel();
+            match crate::watch::start(n.bus_name(), seen_tx).await {
+                Ok(()) => {
+                    let a = app.clone();
+                    tokio::spawn(async move {
+                        while let Some(seen) = seen_rx.recv().await {
+                            a.on_seen(seen);
+                        }
+                    });
+                }
+                Err(e) => tracing::warn!("cannot watch this desktop's notifications: {e}"),
             }
         }
 
@@ -114,6 +189,30 @@ impl App {
         self.node.store().get(peer).map(|r| r.allow.get(feature).copied().unwrap_or(true)).unwrap_or(false)
     }
 
+    /// This computer's `send` half for a feature. Everything defaults to on except
+    /// pushing this desktop's notifications to the phone.
+    pub fn sends(&self, peer: &str, feature: &str) -> bool {
+        self.node.store().get(peer).map(|r| r.send.get(feature).copied().unwrap_or(feature != "notifications")).unwrap_or(false)
+    }
+
+    /// Refuses a message to the phone whose direction is switched off here.
+    pub fn gate(&self, peer: &str, t: &str) -> Result<(), String> {
+        match send_feature(t) {
+            Some(f) if !self.sends(peer, f) => {
+                let what = WORDS.iter().find(|w| w.0 == f).map(|w| w.1).unwrap_or(f);
+                Err(format!("{what} switched off for this phone in Dragline's settings on this computer."))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Tells a phone our current switches (and name and version).
+    pub fn tell_info(&self, peer: &str) {
+        if let Some(p) = self.node.peer(peer) {
+            let _ = p.send(&self.info_msg(peer), Class::ttl(60));
+        }
+    }
+
     fn emit(&self, v: Value) {
         let _ = self.ui.send(UiEvent::Json(v.to_string().into()));
     }
@@ -133,7 +232,9 @@ impl App {
                 let ph = phones.get(&p.id).cloned().unwrap_or_default();
                 let rec = self.node.store().get(&p.id);
                 let allow: serde_json::Map<String, Value> = FEATURES.iter().map(|f| (f.to_string(), json!(rec.as_ref().and_then(|r| r.allow.get(*f).copied()).unwrap_or(true)))).collect();
+                let send: serde_json::Map<String, Value> = SENDS.iter().map(|f| (f.to_string(), json!(self.sends(&p.id, f)))).collect();
                 json!({
+                    "send": send,
                     "id": p.id, "name": p.name, "kind": p.kind, "fingerprint": p.fingerprint, "up": p.up, "link": p.link,
                     "info": ph.info, "battery": ph.battery, "charging": ph.charging, "call": ph.call, "notifs": ph.notifs,
                     "allow": allow, "manual": rec.as_ref().map(|r| r.manual.clone()).unwrap_or_default(),
@@ -166,7 +267,7 @@ impl App {
 
     fn clipboard_changed(&self, text: String) {
         for p in self.node.peers() {
-            if p.up && self.allowed(&p.id, "clipboard") {
+            if p.up && self.sends(&p.id, "clipboard") {
                 if let Some(peer) = self.node.peer(&p.id) {
                     let _ = peer.send(&Msg::new("clip.set").with("text", text.clone()), Class::ttl(60));
                 }
@@ -176,9 +277,28 @@ impl App {
 
     /// Sends the current clipboard to a phone on request.
     pub fn push_clipboard(&self, peer: &str) -> Result<(), String> {
+        self.gate(peer, "clip.set")?;
         let text = self.clip.lock().unwrap().as_ref().and_then(|c| c.current()).ok_or("nothing has been copied yet")?;
         let p = self.node.peer(peer).ok_or("no such device")?;
         p.send(&Msg::new("clip.set").with("text", text), Class::ttl(60)).map_err(|e| e.to_string())
+    }
+
+    /// One of this desktop's own notifications appeared or went away.
+    fn on_seen(&self, seen: crate::watch::Seen) {
+        let msg = match seen {
+            crate::watch::Seen::Posted { id, app, title, body } => {
+                let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+                Msg::new("notif.post").with("key", format!("d{id}")).with("app", app).with("title", title).with("text", body).with("time", time)
+            }
+            crate::watch::Seen::Closed { id } => Msg::new("notif.remove").with("key", format!("d{id}")),
+        };
+        for p in self.node.peers() {
+            if p.up && self.sends(&p.id, "notifications") {
+                if let Some(peer) = self.node.peer(&p.id) {
+                    let _ = peer.send(&msg, Class::ttl(120));
+                }
+            }
+        }
     }
 
     async fn on_reaction(&self, r: Reaction) {
@@ -206,7 +326,7 @@ impl App {
                 } else {
                     // A reply needs somewhere to type, and "default" means "show me".
                     self.emit(json!({ "ev": "focus", "peer": peer_id, "notif": key }));
-                    crate::open_ui(self);
+                    crate::open_ui(self, "notifications");
                 }
             }
             ("call", Reaction::Action { .. }) => {
@@ -241,8 +361,26 @@ impl App {
         match ev {
             Event::PeerUp(id) => {
                 tracing::info!("{} connected", self.peer_name(&id));
-                if let Some(p) = self.node.peer(&id) {
-                    let _ = p.send(&self.info_msg(), Class::ttl(60));
+                self.tell_info(&id);
+                // Fetch the slow lists now, so they are there when the window opens.
+                for (t, feature) in [("contacts.list", "contacts"), ("sms.threads", "sms"), ("call.log", "calls")] {
+                    if !self.sends(&id, feature) {
+                        continue;
+                    }
+                    let (app, id) = (self.clone(), id.clone());
+                    tokio::spawn(async move {
+                        let head = match t {
+                            "contacts.list" => json!({ "t": t }),
+                            _ => json!({ "t": t, "limit": 200 }),
+                        };
+                        if let Some(p) = app.node.peer(&id) {
+                            if let Ok(m) = p.request(Msg::from_head(head.clone()), std::time::Duration::from_secs(40)).await {
+                                if m.head.get("err").is_none() {
+                                    app.answers.lock().unwrap().insert((id, head.to_string()), strip(m.head));
+                                }
+                            }
+                        }
+                    });
                 }
                 self.emit_peers();
             }
@@ -263,6 +401,7 @@ impl App {
             }
             Event::Unpaired(id) => {
                 self.phones.lock().unwrap().remove(&id);
+                self.answers.lock().unwrap().retain(|k, _| k.0 != id);
                 if let Some(n) = &self.notifier {
                     n.close_prefix(&format!("n:{id}:")).await;
                 }
@@ -281,8 +420,10 @@ impl App {
         self.node.store().get(id).map(|r| r.name).unwrap_or_else(|| id.to_string())
     }
 
-    fn info_msg(&self) -> Msg {
-        Msg::new("info").with("name", self.node.name()).with("kind", "desktop").with("version", env!("CARGO_PKG_VERSION")).with("os", "linux").with("features", json!(FEATURES))
+    fn info_msg(&self, peer: &str) -> Msg {
+        let allow: serde_json::Map<String, Value> = FEATURES.iter().map(|f| (f.to_string(), json!(self.allowed(peer, f)))).collect();
+        let send: serde_json::Map<String, Value> = SENDS.iter().map(|f| (f.to_string(), json!(self.sends(peer, f)))).collect();
+        Msg::new("info").with("allow", Value::Object(allow)).with("send", Value::Object(send)).with("name", self.node.name()).with("kind", "desktop").with("version", env!("CARGO_PKG_VERSION")).with("os", "linux").with("features", json!(FEATURES))
     }
 
     async fn toast(&self, tag: &str, app: &str, title: &str, body: &str, urgent: bool) {
@@ -341,6 +482,14 @@ impl App {
                 self.emit_peers();
             }
             "notif.post" => self.notif_post(&peer, &peer_id, msg).await,
+            // The phone swiped away one of this desktop's notifications.
+            "notif.dismiss" => {
+                if let (Some(n), Some(id)) = (&self.notifier, msg.str("key").and_then(|k| k.strip_prefix('d')).and_then(|k| k.parse::<u32>().ok())) {
+                    if self.sends(&peer_id, "notifications") {
+                        n.close_id(id).await;
+                    }
+                }
+            }
             "notif.remove" => {
                 let key = msg.str("key").unwrap_or("").to_string();
                 self.forget_notif(&peer_id, &key);
@@ -632,4 +781,12 @@ pub fn app_icon_path(pkg: &str) -> PathBuf {
 
 pub fn large_icon_path(peer: &str, key: &str) -> PathBuf {
     config::cache_dir().join("large").join(safe_name(peer)).join(format!("{}.png", safe_name(key)))
+}
+
+/// An answer without its request id, so two answers to the same question compare equal.
+pub fn strip(mut head: Value) -> Value {
+    if let Some(o) = head.as_object_mut() {
+        o.remove("re");
+    }
+    head
 }
