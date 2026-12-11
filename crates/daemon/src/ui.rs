@@ -482,10 +482,32 @@ async fn socket(ui: Arc<Ui>, sock: WebSocket) {
         }
     });
 
+    // A window that has just been opened by a click on a notification goes to it.
+    let wanted = ui.app.focus.lock().unwrap().take().filter(|f| f.2.elapsed() < Duration::from_secs(20));
+    if let Some((peer, key, _)) = wanted {
+        let _ = out_tx.send(Message::Text(json!({ "ev": "focus", "peer": peer, "notif": key }).to_string().into())).await;
+    }
+    let mut visible = false;
+    let seen = |now: bool, was: &mut bool| {
+        use std::sync::atomic::Ordering::Relaxed;
+        if now && !*was {
+            ui.app.visible.fetch_add(1, Relaxed);
+        } else if !now && *was {
+            ui.app.visible.fetch_sub(1, Relaxed);
+        }
+        *was = now;
+    };
+
     while let Some(Ok(m)) = rx.next().await {
         let Message::Text(text) = m else { continue };
         let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
         match v.get("op").and_then(Value::as_str) {
+            Some("vis") => {
+                seen(v.get("visible").and_then(Value::as_bool).unwrap_or(false), &mut visible);
+                if visible {
+                    ui.app.focus.lock().unwrap().take();
+                }
+            }
             Some("send") => {
                 if let (Some(peer), Some(msg)) = (v.get("peer").and_then(Value::as_str), v.get("msg")) {
                     if let (Some(p), Ok(())) = (ui.app.node.peer(peer), ui.app.gate(peer, msg.get("t").and_then(Value::as_str).unwrap_or(""))) {
@@ -530,5 +552,6 @@ async fn socket(ui: Arc<Ui>, sock: WebSocket) {
             _ => {}
         }
     }
+    seen(false, &mut visible);
     writer.abort();
 }

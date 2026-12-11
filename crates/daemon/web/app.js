@@ -56,7 +56,7 @@ let onVideo = null;
 function connect() {
   ws = new WebSocket(`ws://${location.host}/ws`);
   ws.binaryType = "arraybuffer";
-  ws.onopen = () => { wsOpen = true; };
+  ws.onopen = () => { wsOpen = true; tellVisible(); };
   ws.onclose = () => {
     wsOpen = false;
     for (const [, w] of waiting) w.reject(new Error("The Dragline daemon stopped answering."));
@@ -90,10 +90,13 @@ function connect() {
     if (m.ev === "call") { const p = S.state?.peers.find((p) => p.id === m.peer); if (p) { p.call = m.call; drawCall(); } }
     if (m.ev === "notif.post") { const p = S.state?.peers.find((p) => p.id === m.peer); if (p) { const i = p.notifs.findIndex((n) => n.key === m.notif.key); if (i >= 0) p.notifs[i] = m.notif; else p.notifs.push(m.notif); drawNav(); } }
     if (m.ev === "notif.remove") { const p = S.state?.peers.find((p) => p.id === m.peer); if (p) { p.notifs = p.notifs.filter((n) => n.key !== m.key); drawNav(); } }
-    if (m.ev === "focus") { S.peer = m.peer; S.focusNotif = m.notif; show("notifications"); }
+    if (m.ev === "focus") { S.peer = m.peer; S.focusNotif = m.notif; if (S.state) show("notifications"); else S.view = "notifications"; window.focus(); }
     for (const l of listeners) l(m);
   };
 }
+// The daemon opens a new window for a clicked notification only when none is on screen.
+function tellVisible() { if (wsOpen) ws.send(JSON.stringify({ op: "vis", visible: document.visibilityState === "visible" })); }
+document.addEventListener("visibilitychange", tellVisible);
 const peer = () => S.state?.peers.find((p) => p.id === S.peer) || null;
 function send(msg, opts = {}) { if (wsOpen && S.peer) ws.send(JSON.stringify({ op: "send", peer: S.peer, msg, ...opts })); }
 // `onFresh`: the daemon may answer at once from memory and then again with the
@@ -407,7 +410,8 @@ function viewNotifications(root) {
         } else acts.append(h("button", { class: "btn", onclick: () => send({ t: "notif.action", key: n.key, index: i }, { ttl: 60 }) }, a.title));
       });
       const isMuted = muted().includes(n.pkg);
-      list.append(h("li", { class: "note" },
+      const hit = S.focusNotif === n.key;
+      const li = h("li", { class: "note" + (hit ? " hit" : "") },
         h("div", { class: "avatar sq" }, img),
         h("div", { class: "main" },
           h("div", { class: "s" }, `${n.app || n.pkg}${n.time ? ", " + fmtTime(n.time) : ""}${n.ongoing ? ", ongoing" : ""}`),
@@ -415,7 +419,10 @@ function viewNotifications(root) {
           li_reply.children.length ? li_reply : null, acts.children.length ? acts : null),
         h("div", { class: "rowacts" },
           h("button", { class: "btn bare", title: isMuted ? "Show this app's notifications on the computer again" : "Stop showing this app's notifications on the computer", onclick: async () => { const m = muted().filter((x) => x !== n.pkg); if (!isMuted) m.push(n.pkg); await api("/api/config", { notifications: { muted: m } }).catch((e) => toast(e.message)); } }, isMuted ? "Unmute app" : "Mute app"),
-          n.ongoing ? null : h("button", { class: "btn bare", onclick: () => send({ t: "notif.dismiss", key: n.key }) }, "Dismiss"))));
+          n.ongoing ? null : h("button", { class: "btn bare", onclick: () => send({ t: "notif.dismiss", key: n.key }) }, "Dismiss")));
+      list.append(li);
+      // Arrived here from a click on this notification: bring it into view and mark it.
+      if (hit) setTimeout(() => { li.scrollIntoView({ block: "center" }); if (!li.querySelector(".reply input")) S.focusNotif = null; setTimeout(() => li.classList.remove("hit"), 2500); });
     }
     if (!items.length) list.append(emptyState("Nothing waiting", peer()?.up ? "Notifications from the phone show up here and as desktop notifications." : "The phone is not connected. Its notifications appear when it is back."));
   }

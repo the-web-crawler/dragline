@@ -99,6 +99,9 @@ textarea { resize: none; }
 .note .acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .note .reply { display: flex; gap: 8px; margin-top: 8px; }
 
+.note { transition: background 1s; }
+.note.hit { background: var(--silk-wash); box-shadow: inset 3px 0 0 var(--silk); }
+
 /* Files */
 .crumbs { display: flex; flex-wrap: wrap; gap: 2px; align-items: center; }
 .crumbs button { all: unset; cursor: pointer; padding: 2px 6px; border-radius: 6px; color: var(--soft); }

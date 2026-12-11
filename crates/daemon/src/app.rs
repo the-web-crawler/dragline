@@ -53,6 +53,13 @@ pub struct App {
     /// contacts, call log, a conversation's latest page), by peer and request. Kept in
     /// memory only: nothing of the phone's is written to this computer's disk.
     pub answers: Mutex<HashMap<(String, String), Value>>,
+    /// The notification a click asked to see, for a window that is still opening.
+    pub focus: Mutex<Option<(String, String, std::time::Instant)>>,
+    /// Notifications just opened by a click: the notification daemon closes them
+    /// next, and that must not count as dismissing them on the phone.
+    opened: Mutex<HashMap<String, std::time::Instant>>,
+    /// How many Dragline windows are on screen right now.
+    pub visible: std::sync::atomic::AtomicUsize,
 }
 
 /// Requests whose last answer is worth showing at once while a fresh one is fetched.
@@ -113,6 +120,9 @@ impl App {
             casts: Mutex::default(),
             notifier,
             answers: Mutex::default(),
+            focus: Mutex::default(),
+            opened: Mutex::default(),
+            visible: Default::default(),
         });
 
         // Clipboard: tell every connected phone when something is copied here. The
@@ -312,6 +322,9 @@ impl App {
         let Some(peer) = self.node.peer(peer_id) else { return };
         match (kind, r) {
             ("n", Reaction::Dismissed { .. }) => {
+                if self.opened.lock().unwrap().remove(&tag).map(|at| at.elapsed() < std::time::Duration::from_secs(3)).unwrap_or(false) {
+                    return;
+                }
                 self.forget_notif(peer_id, key);
                 let _ = peer.send(&Msg::new("notif.dismiss").with("key", key), Class::RELIABLE);
             }
@@ -325,8 +338,13 @@ impl App {
                     let _ = peer.send(&Msg::new("notif.action").with("key", key).with("index", i), Class::ttl(60));
                 } else {
                     // A reply needs somewhere to type, and "default" means "show me".
+                    self.opened.lock().unwrap().insert(tag.clone(), std::time::Instant::now());
+                    *self.focus.lock().unwrap() = Some((peer_id.to_string(), key.to_string(), std::time::Instant::now()));
                     self.emit(json!({ "ev": "focus", "peer": peer_id, "notif": key }));
-                    crate::open_ui(self, "notifications");
+                    // A window already on screen goes there itself; otherwise open one.
+                    if self.visible.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+                        crate::open_ui(self, "notifications");
+                    }
                 }
             }
             ("call", Reaction::Action { .. }) => {
@@ -648,7 +666,8 @@ impl App {
         let Some(n) = &self.notifier else { return };
         let large = large_icon_path(peer_id, &key);
         let icon_str = if head["large"] == true { large.to_string_lossy().to_string() } else if icon.exists() { icon.to_string_lossy().to_string() } else { "phone".to_string() };
-        let mut actions = Vec::new();
+        // Clicking the notification itself opens it in Dragline.
+        let mut actions = vec![("default".to_string(), "Open in Dragline".to_string())];
         let mut has_reply = false;
         if let Some(list) = head["actions"].as_array() {
             for (i, a) in list.iter().enumerate().take(4) {
