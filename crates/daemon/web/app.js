@@ -488,19 +488,54 @@ function viewScreen(root) {
   const status = h("span", { class: "soft small" });
   const startBtn = h("button", { class: "btn main", onclick: start }, "Show phone screen");
   const key = (k, label) => h("button", { class: "btn", onclick: () => send({ t: "pin.key", k }, { ttl: 3 }) }, label);
-  const bar = h("div", { class: "stagebar" }, startBtn, key("back", "Back"), key("home", "Home"), key("recents", "Recent apps"), key("notifications", "Notifications"), key("lock", "Lock"), h("span", { style: "flex:1" }), status);
+  const soundBox = h("input", { type: "checkbox", id: "snd", checked: localStorage.sound !== "0", onchange: (e) => { localStorage.sound = e.target.checked ? "1" : "0"; if (gain) gain.gain.value = e.target.checked ? 1 : 0; } });
+  const sound = h("label", { class: "row small", for: "snd", title: "Play what the phone's apps are playing. Calls are not included, and the phone keeps playing too." }, soundBox, "Sound");
+  let actx = null, gain = null, adec = null, nextAt = 0;
+  function startSound() {
+    if (!("AudioDecoder" in window)) return false;
+    actx = new AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
+    gain = actx.createGain(); gain.gain.value = soundBox.checked ? 1 : 0; gain.connect(actx.destination);
+    adec = new AudioDecoder({
+      output: (d) => {
+        const buf = actx.createBuffer(d.numberOfChannels, d.numberOfFrames, d.sampleRate);
+        for (let c = 0; c < d.numberOfChannels; c++) d.copyTo(buf.getChannelData(c), { planeIndex: c, format: "f32-planar" });
+        d.close();
+        mirror.heard = (mirror.heard || 0) + 1;
+        const now = actx.currentTime;
+        // Keep a small cushion; if we have fallen far behind or ahead, start over at now.
+        if (nextAt < now + 0.02 || nextAt > now + 0.5) nextAt = now + 0.08;
+        const src = actx.createBufferSource(); src.buffer = buf; src.connect(gain); src.start(nextAt);
+        nextAt += buf.duration;
+      },
+      error: () => {},
+    });
+    adec.configure({ codec: "opus", sampleRate: 48000, numberOfChannels: 2 });
+    return true;
+  }
+  function stopSound() { try { adec?.close(); } catch {} try { actx?.close(); } catch {} adec = actx = gain = null; }
+  const bar = h("div", { class: "stagebar" }, startBtn, key("back", "Back"), key("home", "Home"), key("recents", "Recent apps"), key("notifications", "Notifications"), key("lock", "Lock"), sound, h("span", { style: "flex:1" }), status);
   root.append(bar, stage);
-  stage.append(emptyState("See and use the phone from here", "The phone asks for permission each time its screen is shared; approve it there. To click and type from here, Dragline also needs the accessibility permission on the phone."));
+  const idle = (title, text) => stage.replaceChildren(emptyState(title, text, ["Show phone screen", start]));
+  idle(S.screenEnded || "See and use the phone from here", "The phone asks for permission each time its screen is shared; approve it there. To click and type from here, Dragline also needs the accessibility permission on the phone.");
+  S.screenEnded = null;
   let decoder = null, gotKey = false, ctx = canvas.getContext("2d"), dims = null, frames = 0, lastFrame = 0;
 
   async function start() {
     if (!("VideoDecoder" in window)) return toast("This browser cannot decode video here. Use a current Chrome, Edge or Firefox.");
+    if (startBtn.disabled || mirror.active) return;
     startBtn.disabled = true; status.textContent = "Waiting for approval on the phone…";
     const codecs = [];
     for (const [name, cfg] of [["avc", "avc1.42E01F"], ["vp8", "vp8"]]) { try { if ((await VideoDecoder.isConfigSupported({ codec: cfg })).supported) codecs.push(name); } catch {} }
     if (!codecs.length) { startBtn.disabled = false; status.textContent = ""; return toast("This browser has no H.264 or VP8 decoder available."); }
     try {
-      const r = await req({ t: "screen.start", max: 1600, fps: 30, codecs }, 70000);
+      const canSound = startSound();
+      const r = await req({ t: "screen.start", max: 1600, fps: 30, codecs, audio: canSound }, 70000);
+      if (r.audio && r.audio !== "on") {
+        stopSound();
+        sound.title = r.audio === "needs-permission" ? "No sound: the phone has not allowed Dragline to record audio. Allow it in the phone's Settings → Apps → Dragline → Permissions." : "No sound: this phone cannot share what apps are playing.";
+        soundBox.disabled = true; soundBox.checked = false;
+        if (r.audio === "needs-permission") toast("Sharing without sound: allow audio recording for Dragline on the phone to hear it.", 6000);
+      }
       dims = { w: r.w, h: r.h };
       canvas.width = r.w; canvas.height = r.h;
       fit();
@@ -511,6 +546,10 @@ function viewScreen(root) {
       onVideo = (buf) => {
         const v = new DataView(buf);
         const isKey = v.getUint8(0) & 1, ts = Number(v.getBigUint64(1));
+        if (v.getUint8(0) & 2) {
+          if (adec && adec.state === "configured" && adec.decodeQueueSize < 20) try { adec.decode(new EncodedAudioChunk({ type: "key", timestamp: ts, data: new Uint8Array(buf, 9) })); } catch {}
+          return;
+        }
         lastFrame = performance.now();
         if (!gotKey && !isKey) { send({ t: "screen.key" }, { class: "fast" }); return; }
         gotKey = true;
@@ -520,14 +559,18 @@ function viewScreen(root) {
       };
       mirror.active = true;
       stage.replaceChildren(canvas); canvas.focus();
-      startBtn.textContent = "Stop"; startBtn.disabled = false; startBtn.onclick = stop;
+      startBtn.textContent = "Stop"; startBtn.disabled = false; startBtn.onclick = () => stop();
+      lastFrame = performance.now(); unanswered = 0;
       status.textContent = `${r.w}×${r.h}`;
     } catch (e) {
+      stopSound();
       startBtn.disabled = false; status.textContent = "";
       toast(e.code === "denied" ? "Screen sharing was not approved on the phone." : why(e), 6000);
     }
   }
-  function stop() {
+  function stop(why) {
+    S.screenEnded = why || null;
+    stopSound();
     if (mirror.active) send({ t: "screen.stop" });
     mirror.active = false; onVideo = null;
     try { decoder?.close(); } catch {}
@@ -573,16 +616,30 @@ function viewScreen(root) {
   };
   canvas.onpaste = (e) => { const t = e.clipboardData?.getData("text"); if (t) { send({ t: "pin.text", text: t }, { ttl: 5 }); e.preventDefault(); } };
 
+  // A still screen sends nothing, so silence alone means little; but a phone that is
+  // sharing answers a request for a full picture. Unanswered requests mean it stopped.
+  let unanswered = 0, downSince = 0, screenOff = false;
   const watchdog = setInterval(() => {
     if (!mirror.active) return;
-    if (!peer()?.up) status.textContent = "Phone disconnected, waiting for it…";
-    else if (performance.now() - lastFrame > 4000) { status.textContent = "No picture arriving, asking again…"; send({ t: "screen.key" }, { class: "fast" }); }
-    else if (dims) status.textContent = `${canvas.width}×${canvas.height}`;
+    if (!peer()?.up) {
+      downSince = downSince || performance.now();
+      status.textContent = "Phone disconnected, waiting for it…";
+      // The phone gives up a share it cannot deliver after half a minute; so do we.
+      if (performance.now() - downSince > 40000) stop("The phone stayed disconnected, so screen sharing ended");
+      return;
+    }
+    downSince = 0;
+    if (screenOff) { status.textContent = "The phone's screen is off"; unanswered = 0; return; }
+    if (performance.now() - lastFrame > 4000) {
+      if (++unanswered > 4) return stop("The phone stopped sharing its screen");
+      status.textContent = "No picture arriving, asking again…";
+      send({ t: "screen.key" }, { class: "fast" });
+    } else { unanswered = 0; if (dims) status.textContent = `${canvas.width}×${canvas.height}`; }
   }, 2000);
   listeners.add((ev) => {
-    if (ev.ev === "msg" && ev.peer === S.peer && ev.msg.t === "screen.info") { if (ev.msg.stopped) { toast("Screen sharing was stopped on the phone."); stop(); } }
+    if (ev.ev === "msg" && ev.peer === S.peer && ev.msg.t === "screen.info") { if (ev.msg.stopped && mirror.active) stop("Screen sharing ended on the phone"); else if ("off" in ev.msg) { screenOff = !!ev.msg.off; lastFrame = performance.now(); } }
   });
-  teardown = () => { clearInterval(watchdog); window.removeEventListener("resize", onResize); if (mirror.active) { send({ t: "screen.stop" }); mirror.active = false; } onVideo = null; try { decoder?.close(); } catch {} };
+  teardown = () => { clearInterval(watchdog); window.removeEventListener("resize", onResize); if (mirror.active) { send({ t: "screen.stop" }); mirror.active = false; } stopSound(); onVideo = null; try { decoder?.close(); } catch {} };
 }
 
 // ---------- devices and settings ----------

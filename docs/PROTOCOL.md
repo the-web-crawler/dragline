@@ -142,3 +142,13 @@ on the computer. Notifications that Dragline itself put up are never sent back.
 
 `share` `{url}` or `{text}` from the computer: the phone opens the link (or copies the
 text and shows it) when `allow.open` is on.
+
+### Sound with the phone's screen
+
+`screen.start` may carry `audio: true`. The reply's `audio` is `"on"`, or the reason
+there is none: `"off"`, `"needs-permission"`, `"unsupported"`. Sound arrives as `a`
+media messages `{ts}` whose blob is one Opus packet (48 kHz stereo, 20 ms); none are
+sent while nothing is playing.
+
+`screen.info {off: true|false}` says the phone's screen went off or came back, and
+`screen.info {stopped: true}` also answers a `screen.key` when nothing is being shared.

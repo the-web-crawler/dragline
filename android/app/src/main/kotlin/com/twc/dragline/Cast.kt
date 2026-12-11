@@ -6,11 +6,18 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
+import android.content.BroadcastReceiver
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Point
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioPlaybackCaptureConfiguration
+import android.media.AudioRecord
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
@@ -90,7 +97,12 @@ object Cast {
         Hub.reply(peer, h, session!!.describe())
     }
 
-    fun wantKey(peer: String) { session?.takeIf { it.peer == peer }?.requestKey() }
+    /** False when nothing is being shared with that peer. */
+    fun wantKey(peer: String): Boolean {
+        val s = session?.takeIf { it.peer == peer } ?: return false
+        s.requestKey()
+        return true
+    }
 
     fun stop(peer: String?, tell: Boolean) {
         val s = session ?: return
@@ -124,6 +136,19 @@ object Cast {
         private var maxSide = 1280
         private var fps = 30
         @Volatile private var closed = false
+        private var wantAudio = false
+        /** "on", or why there is no sound: "off", "needs-permission", "unsupported". */
+        @Volatile var audio = "off"; private set
+        private var audioThread: Thread? = null
+        private val screenWatch = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, i: Intent?) {
+                if (closed) return
+                // With the screen off there is nothing to send; say so, so the viewer
+                // does not take the silence for a dead connection.
+                Hub.send(peer, jo("t" to "screen.info", "off" to (i?.action == Intent.ACTION_SCREEN_OFF)), null, Core.RELIABLE, 30)
+                if (i?.action == Intent.ACTION_SCREEN_ON) requestKey()
+            }
+        }
         private var lastKey = 0L
         private var lastSize = Point()
 
@@ -148,6 +173,70 @@ object Cast {
             }, handler)
             startEncoder()
             ctx.getSystemService(DisplayManager::class.java).registerDisplayListener(displayListener, handler)
+            ctx.registerReceiver(screenWatch, IntentFilter().apply { addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON) })
+            wantAudio = head.optBoolean("audio")
+            startAudio()
+        }
+
+        /** What apps are playing (media and games; not calls), as Opus, alongside the picture. */
+        private fun startAudio() {
+            if (!wantAudio) return
+            if (Build.VERSION.SDK_INT < 29) { audio = "unsupported"; return }
+            if (ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { audio = "needs-permission"; return }
+            try {
+                val cfg = AudioPlaybackCaptureConfiguration.Builder(projection)
+                    .addMatchingUsage(AudioAttributes.USAGE_MEDIA).addMatchingUsage(AudioAttributes.USAGE_GAME).addMatchingUsage(AudioAttributes.USAGE_UNKNOWN).build()
+                val rate = 48000
+                val frame = 960 * 2 * 2 // 20 ms of 16-bit stereo
+                val fmt = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_IN_STEREO).build()
+                val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+                val rec = AudioRecord.Builder().setAudioFormat(fmt).setBufferSizeInBytes(maxOf(min, frame * 4)).setAudioPlaybackCaptureConfig(cfg).build()
+                val mf = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, rate, 2)
+                mf.setInteger(MediaFormat.KEY_BIT_RATE, 96_000)
+                mf.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, frame)
+                val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
+                enc.configure(mf, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                enc.start()
+                rec.startRecording()
+                audio = "on"
+                audioThread = Thread({
+                    val pcm = ByteArray(frame)
+                    val info = MediaCodec.BufferInfo()
+                    var pts = 0L
+                    var quiet = 0
+                    try {
+                        while (!closed) {
+                            var n = 0
+                            while (n < frame && !closed) { val r = rec.read(pcm, n, frame - n); if (r <= 0) break; n += r }
+                            if (n < frame) break
+                            // Nothing playing is all zeroes: after half a second of that, send nothing.
+                            quiet = if (pcm.all { it == 0.toByte() }) quiet + 1 else 0
+                            if (quiet > 25) { pts += 20_000; continue }
+                            val i = enc.dequeueInputBuffer(10_000)
+                            if (i >= 0) { enc.getInputBuffer(i)?.apply { clear(); put(pcm) }; enc.queueInputBuffer(i, 0, frame, pts, 0) }
+                            pts += 20_000
+                            while (true) {
+                                val o = enc.dequeueOutputBuffer(info, 0)
+                                if (o < 0) break
+                                val buf = enc.getOutputBuffer(o)
+                                if (buf != null && info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                                    val d = ByteArray(info.size)
+                                    buf.position(info.offset); buf.get(d)
+                                    Hub.send(peer, jo("t" to "a", "ts" to info.presentationTimeUs), d, Core.MEDIA)
+                                }
+                                enc.releaseOutputBuffer(o, false)
+                            }
+                        }
+                    } catch (e: Exception) { Log.w(Hub.TAG, "audio: $e") }
+                    try { rec.stop() } catch (e: Exception) {}
+                    rec.release()
+                    try { enc.stop() } catch (e: Exception) {}
+                    enc.release()
+                }, "dragline-audio").apply { start() }
+            } catch (e: Exception) {
+                Log.w(Hub.TAG, "audio capture: $e")
+                audio = "unsupported"
+            }
         }
 
         private fun read(head: JSONObject) {
@@ -168,7 +257,7 @@ object Cast {
             handler.post { if (!closed) { if (maxSide != oldMax || mime != oldMime) try { startEncoder() } catch (e: Exception) {} else requestKey() } }
         }
 
-        fun describe() = jo("w" to w, "h" to h, "codec" to (if (mime == MediaFormat.MIMETYPE_VIDEO_VP8) "vp8" else "avc"), "outputs" to JSONArray())
+        fun describe() = jo("w" to w, "h" to h, "codec" to (if (mime == MediaFormat.MIMETYPE_VIDEO_VP8) "vp8" else "avc"), "outputs" to JSONArray(), "audio" to audio)
 
         private fun realSize(): Point {
             val p = Point()
@@ -247,6 +336,7 @@ object Cast {
             if (closed) return
             closed = true
             try { ctx.getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener) } catch (e: Exception) {}
+            try { ctx.unregisterReceiver(screenWatch) } catch (e: Exception) {}
             try { display?.release() } catch (e: Exception) {}
             try { codec?.stop() } catch (e: Exception) {}
             try { codec?.release() } catch (e: Exception) {}
@@ -262,9 +352,22 @@ class CastConsentActivity : Activity() {
         super.onCreate(savedInstanceState)
         if (Cast.pending == null) { finish(); return }
         if (savedInstanceState == null) {
-            val mpm = getSystemService(MediaProjectionManager::class.java)
-            try { startActivityForResult(mpm.createScreenCaptureIntent(), 1) } catch (e: Exception) { answer(RESULT_CANCELED, null) }
+            // Android files "record what apps are playing" under the microphone
+            // permission. Ask once, before the capture prompt; sharing goes ahead
+            // without sound if it is refused.
+            val wantsSound = Cast.pending?.head?.optBoolean("audio") == true && Build.VERSION.SDK_INT >= 29
+            if (wantsSound && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED && !getPreferences(MODE_PRIVATE).getBoolean("asked_audio", false)) {
+                getPreferences(MODE_PRIVATE).edit().putBoolean("asked_audio", true).apply()
+                requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 2)
+            } else capture()
         }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) = capture()
+
+    private fun capture() {
+        val mpm = getSystemService(MediaProjectionManager::class.java)
+        try { startActivityForResult(mpm.createScreenCaptureIntent(), 1) } catch (e: Exception) { answer(RESULT_CANCELED, null) }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) { answer(resultCode, data) }

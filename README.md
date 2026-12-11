@@ -20,7 +20,7 @@ Reliability is the thing it optimises for; see [How it stays connected](#how-it-
 | Notifications | Mirrored as desktop notifications with their actions and inline reply; dismissing here dismisses there | The computer's notifications on the phone (off until you switch it on) |
 | Pointer and keyboard | Trackpad with acceleration, tap, drag, two-finger scroll and right-click; full keyboard including Unicode | Tap, swipe, type and press Back/Home from the mirrored screen |
 | Files | Browse the folders the computer shares | Browse the phone's storage; resumable transfers both ways |
-| Screen | The computer's screen on the phone (H.264) | The phone's screen in the browser |
+| Screen | The computer's screen on the phone (H.264) | The phone's screen, with the sound of its apps, in Dragline's window |
 | Also | Share links and files to the computer | Send links to the phone, ring a lost phone, battery level, a tray icon, a waybar module |
 
 ### Every direction has its own switch
@@ -183,6 +183,12 @@ Settings live in `~/.config/dragline/config.toml` and in the web UI.
 - **Call audio stays on the phone.** Android does not let an app route a cellular
   call's audio over the network. Pair the phone as a Bluetooth headset source if you
   want the computer's microphone and speakers.
+- **Sound from the phone** covers what apps play (media, games). Android excludes calls
+  and apps that opt out, files this under the microphone permission (the microphone is
+  never opened), and keeps playing on the phone's own speaker as well. The computer's
+  sound is not sent to the phone.
+- **A locked phone cannot be mirrored.** Android stops or blanks the capture; Dragline's
+  window says so and offers to start again.
 - **Sending MMS** (pictures, group replies) is not implemented; receiving is.
 - Controlling the phone needs the accessibility permission, and screen sharing needs
   Android's consent prompt each time; both are Android rules.

@@ -155,7 +155,12 @@ object Hub : Core.Callback {
         val h = try { JSONObject(head) } catch (e: Exception) { return }
         val t = h.optString("t")
         if (t == "v" || t == "screen.info") { viewer?.invoke(peer, h, blob); return }
-        if (t == "screen.key") { Cast.wantKey(peer); return }
+        if (t == "screen.key") {
+            // A viewer still asking for a picture after sharing ended (the phone was
+            // locked, Android withdrew the capture) has to be told, or it waits forever.
+            if (!Cast.wantKey(peer)) send(peer, jo("t" to "screen.info", "stopped" to true), null, Core.RELIABLE, 30)
+            return
+        }
         io.execute {
             try { route(peer, t, h, blob) } catch (e: Throwable) {
                 Log.e(TAG, "handling $t", e)

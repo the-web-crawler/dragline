@@ -557,6 +557,14 @@ impl App {
                     c.keyframe();
                 }
             }
+            "a" => {
+                // Sound to go with the picture: flag 2, same framing.
+                let mut b = Vec::with_capacity(msg.blob.len() + 9);
+                b.push(2);
+                b.extend_from_slice(&msg.u64("ts").unwrap_or(0).to_be_bytes());
+                b.extend_from_slice(&msg.blob);
+                let _ = self.ui.send(UiEvent::Video(b.into()));
+            }
             "v" => {
                 // A frame of the phone's screen, for whoever has the mirror open.
                 let mut b = Vec::with_capacity(msg.blob.len() + 9);
