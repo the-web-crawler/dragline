@@ -24,6 +24,10 @@ pub struct Beacon {
     /// The device is showing a pairing code right now.
     #[serde(default)]
     pub pairing: bool,
+    /// Every address the device has, best first: the one the beacon arrived from is
+    /// not always the one that can be dialled (a VPN on the phone, for one).
+    #[serde(default)]
+    pub addrs: Vec<IpAddr>,
 }
 
 #[derive(Clone, Debug)]
@@ -86,6 +90,7 @@ impl Discovery {
                         if periodic {
                             let mut b = me.clone();
                             b.pairing = this.pairing.load(Ordering::Relaxed);
+                            b.addrs = crate::net::local_addrs();
                             if let Ok(raw) = serde_json::to_vec(&b) {
                                 for dst in crate::net::broadcast_addrs() {
                                     let _ = tx.send_to(&raw, SocketAddrV4::new(dst, crate::BEACON_PORT)).await;
@@ -98,6 +103,8 @@ impl Discovery {
                             _ = this.kick.notified() => {
                                 // An explicit announce goes out even on a quiet node.
                                 if !periodic {
+                                    let mut me = me.clone();
+                                    me.addrs = crate::net::local_addrs();
                                     if let Ok(raw) = serde_json::to_vec(&me) {
                                         for dst in crate::net::broadcast_addrs() {
                                             let _ = tx.send_to(&raw, SocketAddrV4::new(dst, crate::BEACON_PORT)).await;

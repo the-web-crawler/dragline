@@ -95,7 +95,13 @@ class PairActivity : Activity() {
                 for (d in list) {
                     val row = look.row().apply {
                         background = look.round(look.card, 12f, look.line); setPadding(look.dp(14), look.dp(12), look.dp(14), look.dp(12))
-                        setOnClickListener { host.setText(d.optString("addr")); code.requestFocus() }
+                        setOnClickListener {
+                            host.setText(d.optString("addr"))
+                            // Its other addresses (Tailscale, IPv6) are tried too if this one does not answer.
+                            val more = d.optJSONArray("addrs")
+                            alternates = d.optString("addr") to (0 until (more?.length() ?: 0)).map { more!!.getString(it) }
+                            code.requestFocus()
+                        }
                     }
                     val texts = look.column()
                     texts.add(look.text(d.optString("name"), 16f, look.ink, true))
@@ -111,6 +117,8 @@ class PairActivity : Activity() {
         }
     }
 
+    private var alternates: Pair<String, List<String>>? = null
+
     private fun fail(msg: String) { error.text = msg; error.visibility = View.VISIBLE }
 
     private fun pair() {
@@ -122,7 +130,8 @@ class PairActivity : Activity() {
         if (!Hub.started) return fail("Dragline is paused. Resume it first.")
         busy = true; error.visibility = View.GONE; go.text = "Pairing…"; go.alpha = 0.6f
         Hub.io.execute {
-            val r = Hub.call("op" to "pair", "host" to h, "code" to c)
+            val hosts = if (alternates?.first == h) (listOf(h) + alternates!!.second).joinToString(",") else h
+            val r = Hub.call("op" to "pair", "host" to hosts, "code" to c)
             runOnUiThread {
                 busy = false; go.text = "Pair"; go.alpha = 1f
                 val err = r.optString("err", "")
@@ -130,8 +139,9 @@ class PairActivity : Activity() {
                 fail(when {
                     err.contains("wrong code", true) || err.contains("expired", true) -> "That code was not accepted. A code works once: get a new one on the computer and try again."
                     err.contains("not accepting", true) -> "That computer is not showing a pairing code right now. Run “dragline pair” on it."
-                    err.contains("connecting", true) || err.contains("could not find", true) || err.contains("timed out", true) || err.contains("refused", true) ->
-                        "Could not reach $h. Check the address, and that both devices are on the same network or on Tailscale."
+                    err.contains("could not connect", true) ->
+                        "This phone could not open a connection to the computer. " + err.substringAfter("could not connect").trim() +
+                            "\nIf a VPN is on, try the computer's Tailscale name or address instead."
                     else -> "Pairing did not finish: $err"
                 })
             }

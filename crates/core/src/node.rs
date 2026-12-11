@@ -82,6 +82,8 @@ pub struct Found {
     pub name: String,
     pub kind: Kind,
     pub addr: String,
+    /// Other addresses the device says it has, with the port, best first.
+    pub addrs: Vec<String>,
     pub pairing: bool,
     pub paired: bool,
 }
@@ -223,7 +225,7 @@ impl Node {
         // LAN beacons: hearing a paired device that is not connected means dial now.
         if inner.cfg.discovery {
             let (heard_tx, mut heard_rx) = mpsc::unbounded_channel::<String>();
-            let me = Beacon { v: crate::PROTOCOL, id: inner.identity.id(), name: inner.cfg.name.clone(), kind: inner.cfg.kind, port, pairing: false };
+            let me = Beacon { v: crate::PROTOCOL, id: inner.identity.id(), name: inner.cfg.name.clone(), kind: inner.cfg.kind, port, pairing: false, addrs: Vec::new() };
             inner.discovery.spawn(me, heard_tx);
             let node = node.clone();
             tokio::spawn(async move {
@@ -320,7 +322,10 @@ impl Node {
             .discovery
             .recent()
             .into_iter()
-            .map(|s| Found { paired: self.inner.store.get(&s.beacon.id).is_some(), id: s.beacon.id, name: s.beacon.name, kind: s.beacon.kind, addr: s.addr.to_string(), pairing: s.beacon.pairing })
+            .map(|s| {
+                let addrs = s.beacon.addrs.iter().map(|ip| SocketAddr::new(*ip, s.beacon.port)).filter(|a| *a != s.addr).map(|a| a.to_string()).collect();
+                Found { paired: self.inner.store.get(&s.beacon.id).is_some(), id: s.beacon.id, name: s.beacon.name, kind: s.beacon.kind, addr: s.addr.to_string(), addrs, pairing: s.beacon.pairing }
+            })
             .collect()
     }
 
@@ -407,10 +412,33 @@ impl Node {
     }
 
     /// Pairs with the device at `hostport` that is showing `code`.
+    /// `hostport` may list several addresses for the same device, separated by commas;
+    /// they are tried in order and the first that connects is used. Only connecting is
+    /// retried: the code is spent on the first address that answers.
     pub async fn pair_with(&self, hostport: &str, code: &str) -> Result<PeerRecord> {
-        let addrs = net::resolve(hostport, crate::DEFAULT_PORT).await;
-        let addr = *addrs.first().ok_or_else(|| anyhow!("could not find {hostport}"))?;
-        let stream = net::connect(addr, Duration::from_secs(6)).await.with_context(|| format!("connecting to {addr}"))?;
+        let typed = hostport.split(',').map(str::trim).find(|h| !h.is_empty()).unwrap_or("").to_string();
+        let mut found = None;
+        let mut why: Vec<String> = Vec::new();
+        for host in hostport.split(',').map(str::trim).filter(|h| !h.is_empty()) {
+            let addrs = net::resolve(host, crate::DEFAULT_PORT).await;
+            if addrs.is_empty() {
+                why.push(format!("{host}: no such name"));
+            }
+            for addr in addrs.into_iter().take(3) {
+                match net::connect(addr, Duration::from_secs(4)).await {
+                    Ok(s) => {
+                        found = Some((addr, s));
+                        break;
+                    }
+                    Err(e) => why.push(format!("{addr}: {}", connect_error(&e))),
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+        let Some((addr, stream)) = found else { bail!("could not connect ({})", why.join("; ")) };
+        let hostport = typed.as_str();
         let fut = async {
             let mut est = wire::handshake(Box::new(stream), &self.inner.identity.private, true).await?;
             let hello = self.hello(rand::random(), Rung::Lan, true);
@@ -782,4 +810,19 @@ fn bind(port: u16) -> Result<TcpListener> {
         }
     };
     Ok(TcpListener::from_std(std_listener)?)
+}
+
+/// A connect failure in words a person can act on.
+fn connect_error(e: &anyhow::Error) -> String {
+    if e.downcast_ref::<tokio::time::error::Elapsed>().is_some() {
+        return "no answer".into();
+    }
+    match e.downcast_ref::<std::io::Error>() {
+        Some(io) => match io.kind() {
+            std::io::ErrorKind::ConnectionRefused => "refused".into(),
+            std::io::ErrorKind::PermissionDenied => "blocked on this device".into(),
+            _ => io.to_string(),
+        },
+        None => e.to_string(),
+    }
 }
