@@ -510,8 +510,10 @@ impl Node {
         // One attempt per code: take it before looking at what the other side sends.
         let Some(code) = self.take_offer() else {
             let _ = est.writer.send(&pairing::bye("not accepting pairing right now")).await;
+            tracing::info!("pairing attempt from {from} refused: no code is on show");
             bail!("pairing attempt from {from} with no code on show");
         };
+        tracing::info!("pairing attempt from {from}");
         match pairing::host(&mut est.writer, &mut est.reader, &est.handshake_hash, &code, self.my_info()).await {
             Ok(info) => {
                 let ip = from.parse::<SocketAddr>().map(|a| a.ip().to_string()).unwrap_or_default();

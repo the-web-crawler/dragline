@@ -45,6 +45,19 @@ class PairActivity : Activity() {
         col.add(look.text("Code", 13f, look.dim, true), top = 16)
         code = field("1234-5678", InputType.TYPE_CLASS_PHONE)
         code.letterSpacing = 0.12f
+        // Only the eight digits matter. The hyphen is put in as they are typed, so
+        // nobody has to wonder whether to type it.
+        code.addTextChangedListener(object : android.text.TextWatcher {
+            var busy = false
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(e: android.text.Editable) {
+                if (busy) return
+                val d = e.filter { it.isDigit() }.take(8).toString()
+                val want = if (d.length > 4) d.substring(0, 4) + "-" + d.substring(4) else d
+                if (want != e.toString()) { busy = true; e.replace(0, e.length, want); busy = false }
+            }
+        })
         col.add(code, top = 6)
         error = look.text("", 14f, look.bad).apply { visibility = View.GONE }
         col.add(error, top = 12)
@@ -119,7 +132,7 @@ class PairActivity : Activity() {
                     err.contains("not accepting", true) -> "That computer is not showing a pairing code right now. Run “dragline pair” on it."
                     err.contains("connecting", true) || err.contains("could not find", true) || err.contains("timed out", true) || err.contains("refused", true) ->
                         "Could not reach $h. Check the address, and that both devices are on the same network or on Tailscale."
-                    else -> err
+                    else -> "Pairing did not finish: $err"
                 })
             }
         }
