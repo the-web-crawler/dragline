@@ -15,7 +15,8 @@ Reliability is the thing it optimises for; see [How it stays connected](#how-it-
 | | Phone → computer | Computer → phone |
 |---|---|---|
 | Clipboard | Copy on the phone, paste on the computer | Copy on the computer, paste on the phone |
-| Text messages | | Read and send SMS, read MMS, from the web UI or `dragline sms` |
+| Text messages | | Read and send SMS, read MMS, from the web UI or `dragline sms`. Pictures show in the conversation, sound and video play there, other attachments download; links are clickable and show a preview |
+| Contacts | | The phone's address book with photos: search, text or call anyone, add, edit and delete contacts |
 | Calls | Incoming calls appear as a notification with Answer, Decline and Silence | Dial, answer and hang up; call log |
 | Notifications | Mirrored as desktop notifications with their actions and inline reply; dismissing here dismisses there | The computer's notifications on the phone (off until you switch it on) |
 | Pointer and keyboard | Trackpad with acceleration, tap, drag, two-finger scroll and right-click; full keyboard including Unicode | Tap, swipe, type and press Back/Home from the mirrored screen |
@@ -36,7 +37,7 @@ with a switch per direction:
 | Screen | the phone views the computer | the computer views the phone |
 | Control | touchpad and keyboard | tap and type on the phone |
 | Links | ✓ | ✓ |
-| Text messages, calls, contacts, ring | | ✓ |
+| Text messages, calls, contacts, changing contacts, ring | | ✓ |
 
 A direction works only when the sending device is set to send and the receiving
 device is set to accept, and each device changes only its own half. So neither device
@@ -149,8 +150,16 @@ Then add `relays = ["relay.example.org:47123#some-secret"]` to the computer's
   the computer shares Downloads, Documents, Pictures, Music and Videos, not your home
   directory. Clipboard entries marked as secrets by password managers are not sent.
 - The computer remembers the phone's conversation list, contacts and call log in memory
-  only, to show them at once; nothing of the phone's is written to the computer's disk
-  except files you transfer and notification icons.
+  only, to show them at once. What is written to the computer's disk: files you
+  transfer, notification icons, and, in the Dragline window's own browser profile,
+  contact photos and message attachments you have looked at (so they open at once
+  the next time).
+- Link previews are fetched by the computer, so the linked site sees the computer's
+  address, as it would see the phone's. The fetch is refused for anything but public
+  web addresses (never this machine, your network or your tailnet), reads only the
+  page's title, description and picture, and can be switched off under Devices.
+- Changing contacts has its own switch on both devices and its own Android permission,
+  separate from reading them.
 - Keys and the pairing list are stored with mode 0600 under `~/.config/dragline`.
 
 Dragline has not had an independent security review.
@@ -227,7 +236,8 @@ file download with checksum; share-sheet upload; ring.
 
 **Not yet exercised**: real hardware and its vendor battery managers, Doze without the
 battery exemption, start at boot, the Quick Settings tile, Tailscale and relay paths
-from the app, MMS attachments, VP8 screen sharing, hardware keyboards and mice on the
+from the app, MMS attachments and contact photos from a real phone (checked against a scripted
+phone only), VP8 screen sharing, hardware keyboards and mice on the
 phone, behaviour with permissions refused, password-manager clipboard hints, and the
 USB rung end to end. Expect rough edges there, and please report them.
 

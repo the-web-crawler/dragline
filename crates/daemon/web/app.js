@@ -142,7 +142,7 @@ function drawLine() {
   else if (!st.peers.length) right = h("div", { class: "end right" }, h("span", { class: "name soft" }, "No phone yet"), h("span", { class: "small soft" }, "Pair one under Devices"));
   else {
     const name = st.peers.length > 1
-      ? h("select", { class: "name", "aria-label": "Device", onchange: (e) => { S.peer = e.target.value; localStorage.peer = S.peer; drawLine(); drawNav(); show(S.view, true); } }, st.peers.map((q) => h("option", { value: q.id, selected: q.id === S.peer }, q.name)))
+      ? h("select", { class: "name", "aria-label": "Device", onchange: (e) => { S.peer = e.target.value; localStorage.peer = S.peer; M.threads = M.contacts = M.byTail = M.open = null; P.open = null; drawLine(); drawNav(); show(S.view, true); } }, st.peers.map((q) => h("option", { value: q.id, selected: q.id === S.peer }, q.name)))
       : h("span", { class: "name" }, p?.name || "");
     const bits = [];
     if (p?.battery != null) bits.push(`${p.battery}%${p.charging ? " charging" : ""}`);
@@ -155,11 +155,11 @@ function drawLine() {
 window.addEventListener("resize", drawLine);
 
 // ---------- navigation ----------
-const VIEWS = [["messages", "Messages"], ["calls", "Calls"], ["notifications", "Notifications"], ["files", "Files"], ["screen", "Phone screen"], ["devices", "Devices"]];
+const VIEWS = [["messages", "Messages"], ["calls", "Calls"], ["contacts", "Contacts"], ["notifications", "Notifications"], ["files", "Files"], ["screen", "Phone screen"], ["devices", "Devices"]];
 function drawNav() {
   const p = peer();
   const count = p ? p.notifs.filter((n) => !n.ongoing).length : 0;
-  const NEEDS = { messages: "sms", calls: "calls", files: "files", screen: "screen" };
+  const NEEDS = { messages: "sms", calls: "calls", contacts: "contacts", files: "files", screen: "screen" };
   const shown = VIEWS.filter(([key]) => !p || !NEEDS[key] || p.send?.[NEEDS[key]] !== false);
   $("#nav").replaceChildren(...shown.flatMap(([key, label]) => [
     key === "devices" ? h("div", { class: "gap" }) : null,
@@ -177,11 +177,11 @@ function show(view, keep) {
   const root = $("#view");
   root.replaceChildren();
   drawCall();
-  const NEEDS = { messages: ["sms", "Text messages are"], calls: ["calls", "Calls are"], files: ["files", "Browsing the phone's files is"], screen: ["screen", "Viewing the phone's screen is"] };
+  const NEEDS = { messages: ["sms", "Text messages are"], calls: ["calls", "Calls are"], contacts: ["contacts", "The phone's contacts are"], files: ["files", "Browsing the phone's files is"], screen: ["screen", "Viewing the phone's screen is"] };
   if (NEEDS[view] && peer() && peer().send?.[NEEDS[view][0]] === false) return root.append(emptyState("Switched off", `${NEEDS[view][1]} switched off for this phone on this computer.`, ["Open settings", () => show("devices")]));
   const need = view !== "devices";
   if (need && !S.state?.peers.length) return root.append(emptyState("No phone is paired yet", "Open Devices and settings to show a pairing code, then enter it in the Dragline app on the phone.", ["Pair a phone", () => show("devices")]));
-  ({ messages: viewMessages, calls: viewCalls, notifications: viewNotifications, files: viewFiles, screen: viewScreen, devices: viewDevices })[view](root);
+  ({ messages: viewMessages, calls: viewCalls, contacts: viewContacts, notifications: viewNotifications, files: viewFiles, screen: viewScreen, devices: viewDevices })[view](root);
 }
 function emptyState(title, text, action) {
   return h("div", { class: "empty" }, h("h2", {}, title), h("p", {}, text), action ? h("button", { class: "btn main", onclick: action[1] }, action[0]) : null);
@@ -206,12 +206,92 @@ function drawCall() {
 }
 
 // ---------- messages ----------
-const M = { threads: null, contacts: null, open: null, sending: new Map() };
-function contactName(number) {
-  if (!M.contacts || !number) return null;
-  const tail = number.replace(/\D/g, "").slice(-9);
-  if (tail.length < 5) return null;
-  return M.contacts.find((c) => c.numbers.some((n) => n.replace(/\D/g, "").endsWith(tail)))?.name || null;
+const M = { threads: null, contacts: null, byTail: null, editable: false, open: null, sending: new Map() };
+const P = { open: null, fresh: null }; // the contact shown in Contacts; a number waiting to become a new contact
+const tail9 = (n) => (n || "").replace(/\D/g, "").slice(-9);
+function setContacts(r) {
+  M.contacts = r.contacts || []; M.editable = !!r.editable; M.byTail = new Map();
+  // A phone with an older Dragline sends names and numbers only.
+  M.contacts.forEach((c, i) => { c.numbers ||= []; c.phones ||= c.numbers.map((n) => ({ number: n, type: 2, custom: "", label: "" })); c.emails ||= []; if (c.id == null) { c.id = `old-${i}`; c.old = true; } });
+  for (const c of M.contacts) for (const n of c.numbers || []) { const t = tail9(n); if (t.length >= 5 && !M.byTail.has(t)) M.byTail.set(t, c); }
+}
+// The remembered list arrives at once and the phone's current one after it; `then` runs for each.
+function loadContacts(then) { const got = (r) => { setContacts(r); if (then) then(); }; return req({ t: "contacts.list" }, 30000, got).then(got); }
+function contactFor(number) { const t = tail9(number); return (M.byTail && t.length >= 5 && M.byTail.get(t)) || null; }
+const contactName = (number) => contactFor(number)?.name || null;
+const blobUrl = (msg) => `/api/blob?peer=${encodeURIComponent(S.peer)}&msg=${encodeURIComponent(JSON.stringify(msg))}`;
+function avatar(name, c, big) {
+  const el = h("div", { class: "avatar" + (big ? " big" : "") }, initials(name));
+  if (c?.photo) el.append(h("img", { src: blobUrl({ t: "contacts.photo", contact: c.id, big: !!big, v: c.photo }), alt: "", loading: "lazy", onerror: (e) => e.target.remove() }));
+  return el;
+}
+const can = (key) => peer()?.send?.[key] !== false;
+function textTo(number, name) {
+  const t = (M.threads || []).find((t) => t.addrs.length === 1 && tail9(t.addrs[0]) === tail9(number));
+  M.open = t || { id: null, addrs: [number.replace(/\s/g, "")], names: [name || null], read: true };
+  show("messages");
+}
+async function callTo(number, name) { try { await req({ t: "call.dial", number }); toast(`Calling ${name || number} on the phone`); } catch (e) { toast(why(e)); } }
+const openLink = (url) => api("/api/open", { url }).catch((e) => toast(e.message));
+
+// Text with its web links made clickable. Links open in the usual browser.
+function linkify(text) {
+  const out = [], re = /\b(?:https?:\/\/|www\.)[^\s<>"']+/gi;
+  let at = 0, m;
+  while ((m = re.exec(text))) {
+    let shown = m[0];
+    // Punctuation that ends the sentence is not part of the link.
+    while (/[.,;:!?'’”]$/.test(shown) || (shown.endsWith(")") && !shown.includes("("))) shown = shown.slice(0, -1);
+    const url = /^www\./i.test(shown) ? "https://" + shown : shown;
+    try { new URL(url); } catch { continue; }
+    if (m.index > at) out.push(text.slice(at, m.index));
+    out.push(h("a", { href: url, onclick: (e) => { e.preventDefault(); openLink(url); } }, shown));
+    at = m.index + shown.length;
+    re.lastIndex = at;
+  }
+  if (at < text.length) out.push(text.slice(at));
+  return { nodes: out, first: out.find((n) => n.nodeType)?.getAttribute("href") || null };
+}
+const previews = new Map(); // link → what the daemon found out about it (a promise, then the value)
+function previewCard(url, grown) {
+  const slot = h("div", { class: "pvslot" });
+  const fill = (v) => {
+    if (!v) return;
+    const img = v.image ? h("img", { src: `/api/preview/img?url=${encodeURIComponent(v.image)}`, alt: "", loading: "lazy", onload: grown, onerror: (e) => e.target.remove() }) : null;
+    slot.append(h("a", { class: "pv", href: url, title: url, onclick: (e) => { e.preventDefault(); openLink(url); } }, img,
+      h("div", { class: "pvt" }, h("div", { class: "pvh" }, v.title), v.description ? h("div", { class: "pvd" }, v.description) : null, h("div", { class: "pvs" }, v.site || ""))));
+    grown();
+  };
+  const known = previews.get(url);
+  if (known && !known.then) fill(known.v);
+  else {
+    const p = known || fetch(`/api/preview?url=${encodeURIComponent(url)}`).then((r) => r.json()).then((v) => (v.none ? null : v)).catch(() => null);
+    if (!known) { previews.set(url, p); if (previews.size > 500) previews.delete(previews.keys().next().value); }
+    p.then((v) => { previews.set(url, { v }); fill(v); });
+  }
+  return slot;
+}
+const EXT = { "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp", "image/heic": "heic", "video/mp4": "mp4", "video/3gpp": "3gp", "audio/mpeg": "mp3", "audio/amr": "amr", "audio/mp4": "m4a", "audio/ogg": "ogg", "application/pdf": "pdf", "text/x-vcard": "vcf", "text/vcard": "vcf", "text/calendar": "ics" };
+const KIND = { "application/pdf": "PDF", "text/x-vcard": "Contact card", "text/vcard": "Contact card", "text/calendar": "Calendar event" };
+// One attachment of a message: shown if it is a picture, played if it is sound or video, offered as a download otherwise.
+function partNode(part, grown) {
+  const mime = (part.mime || "").toLowerCase(), src = blobUrl({ t: "sms.part", part: part.id });
+  const name = part.name && !/^(smil|text)[_.]/i.test(part.name) ? part.name : `attachment.${EXT[mime] || "bin"}`;
+  if (mime.startsWith("image/")) return h("button", { class: "pic", "aria-label": `Open picture ${name}`, onclick: () => lightbox(src, name) }, h("img", { src, alt: name, loading: "lazy", onload: grown, onerror: (e) => e.target.closest(".pic").replaceWith(fileChip(src, name, "Picture that cannot be shown here")) }));
+  if (mime.startsWith("video/")) return h("div", { class: "media" }, h("video", { src, controls: true, preload: "none" }), h("a", { class: "small", href: src, download: name }, `Download ${name}`));
+  if (mime.startsWith("audio/")) return h("div", { class: "media" }, h("audio", { src, controls: true, preload: "none" }), h("a", { class: "small", href: src, download: name }, `Download ${name}`));
+  return fileChip(src, name, KIND[mime] || mime || "File");
+}
+const fileChip = (src, name, kind) => h("a", { class: "file", href: src, download: name }, h("span", { class: "fn" }, name), h("span", { class: "fk" }, `${kind}, download`));
+function lightbox(src, name) {
+  const close = () => { box.remove(); document.removeEventListener("keydown", key); };
+  const key = (e) => { if (e.key === "Escape") close(); };
+  const box = h("div", { class: "lightbox", role: "dialog", "aria-label": name, onclick: (e) => { if (e.target === box) close(); } },
+    h("div", { class: "row" }, h("span", { class: "grow" }, name), h("a", { class: "btn", href: src, download: name }, "Download"), h("button", { class: "btn", onclick: close }, "Close")),
+    h("img", { src, alt: name }));
+  document.body.append(box);
+  document.addEventListener("keydown", key);
+  box.querySelector("button").focus();
 }
 const threadTitle = (t) => t.addrs.map((a, i) => (t.names && t.names[i]) || contactName(a) || a).join(", ") || "Unknown";
 
@@ -230,7 +310,7 @@ function viewMessages(root) {
     const hits = M.threads.filter((t) => !q || threadTitle(t).toLowerCase().includes(q) || t.addrs.some((a) => a.includes(q)) || (t.snippet || "").toLowerCase().includes(q));
     for (const t of hits) {
       list.append(h("li", { class: t.read ? "" : "unread", "aria-selected": M.open?.id === t.id ? "true" : null, tabindex: 0, onclick: () => openThread(t), onkeydown: (e) => e.key === "Enter" && openThread(t) },
-        h("div", { class: "avatar" }, initials(threadTitle(t))),
+        avatar(threadTitle(t), t.addrs.length === 1 ? contactFor(t.addrs[0]) : null),
         h("div", { class: "main" }, h("div", { class: "t" }, threadTitle(t)), h("div", { class: "s" }, t.snippet || "")),
         h("div", { class: "meta" }, fmtTime(t.date))));
     }
@@ -239,7 +319,7 @@ function viewMessages(root) {
       const digits = q.replace(/[^\d+]/g, "");
       const fresh = [];
       if (digits.length >= 3 && !hits.some((t) => t.addrs.includes(digits))) fresh.push({ name: null, number: digits });
-      for (const c of M.contacts || []) if (c.name.toLowerCase().includes(q)) for (const n of c.numbers) if (!hits.some((t) => t.addrs.some((a) => a.replace(/\D/g, "").slice(-9) === n.replace(/\D/g, "").slice(-9)))) fresh.push({ name: c.name, number: n });
+      for (const c of M.contacts || []) if (c.name.toLowerCase().includes(q)) for (const n of c.numbers) if (!hits.some((t) => t.addrs.some((a) => tail9(a) === tail9(n)))) fresh.push({ name: c.name, number: n });
       for (const f of fresh.slice(0, 8)) list.append(h("li", { tabindex: 0, onclick: () => openThread({ id: null, addrs: [f.number], names: [f.name], read: true }), onkeydown: (e) => e.key === "Enter" && e.target.click() },
         h("div", { class: "avatar" }, "+"), h("div", { class: "main" }, h("div", { class: "t" }, `New message to ${f.name || f.number}`), f.name ? h("div", { class: "s" }, f.number) : null)));
     }
@@ -253,14 +333,26 @@ function viewMessages(root) {
       drawThreads();
     } catch (e) { if (!M.threads) { side.replaceChildren(); body.replaceChildren(failBox(e, () => show("messages"))); } }
   }
-  const gotContacts = (r) => { M.contacts = r.contacts || []; drawThreads(); if (M.open) drawHead(); };
-  if (!M.contacts) req({ t: "contacts.list" }, 30000, gotContacts).then(gotContacts).catch(() => {});
+  if (!M.contacts && can("contacts")) loadContacts(() => { drawThreads(); if (M.open) drawHead(); }).catch(() => {});
 
-  let msgs = [], headEl, bubblesEl;
-  function drawHead() { if (headEl && M.open) headEl.replaceChildren(h("button", { class: "btn bare", "aria-label": "Back to conversations", onclick: () => { M.open = null; show("messages"); } }, "‹"), h("h2", {}, threadTitle(M.open)), h("span", { class: "soft small", style: "margin-left:10px" }, M.open.addrs.join(", "))); }
+  let msgs = [], headEl, bubblesEl, pinned = true;
+  // Pictures and link previews arrive after the text and make the list taller; stay at the newest message unless the user has scrolled away.
+  const grown = () => { if (pinned && bubblesEl) bubblesEl.scrollTop = bubblesEl.scrollHeight; };
+  function drawHead() {
+    if (!headEl || !M.open) return;
+    const t = M.open, one = t.addrs.length === 1 ? t.addrs[0] : null, c = one ? contactFor(one) : null;
+    const dialable = one && /^[\d+*#() .-]{3,}$/.test(one);
+    headEl.replaceChildren(...[h("button", { class: "btn bare", "aria-label": "Back to conversations", onclick: () => { M.open = null; show("messages"); } }, "‹"),
+      avatar(threadTitle(t), c), h("div", { class: "grow" }, h("h2", {}, threadTitle(t)), h("div", { class: "soft small" }, t.addrs.join(", "))),
+      dialable && can("calls") ? h("button", { class: "btn", onclick: () => callTo(one, c?.name) }, "Call") : null,
+      c && can("contacts") ? h("button", { class: "btn", onclick: () => { P.open = c.id; show("contacts"); } }, "Contact") : null,
+      !c && dialable && M.editable && can("contactedit") ? h("button", { class: "btn", onclick: () => { P.fresh = one; show("contacts"); } }, "Save contact") : null].filter(Boolean));
+  }
   function drawBubbles(stick) {
     if (!bubblesEl) return;
-    const atEnd = stick || bubblesEl.scrollHeight - bubblesEl.scrollTop - bubblesEl.clientHeight < 80;
+    if (stick) pinned = true;
+    const atEnd = pinned;
+    const showPreviews = S.state?.config.messages?.previews !== false;
     bubblesEl.replaceChildren();
     let lastDay = "";
     const group = M.open.addrs.length > 1;
@@ -269,13 +361,11 @@ function viewMessages(root) {
       if (day !== lastDay) { bubblesEl.append(h("div", { class: "stamp" }, fmtDay(m.date))); lastDay = day; }
       const b = h("div", { class: "bubble" + (m.out ? " out" : ""), title: new Date(m.date).toLocaleString() });
       if (group && !m.out) b.append(h("div", { class: "who" }, contactName(m.from) || m.from));
-      for (const part of m.parts || []) {
-        const src = `/api/blob?peer=${encodeURIComponent(S.peer)}&msg=${encodeURIComponent(JSON.stringify({ t: "sms.part", id: part.id }))}`;
-        if ((part.mime || "").startsWith("image/")) b.append(h("a", { href: src, target: "_blank", rel: "noopener" }, h("img", { src, alt: part.name || "Picture", loading: "lazy" })));
-        else b.append(h("a", { href: src, download: part.name || "attachment" }, part.name || part.mime || "Attachment"));
-      }
-      if (m.body) b.append(m.body);
+      for (const part of m.parts || []) b.append(partNode(part, grown));
+      const text = m.body ? linkify(m.body) : null;
+      if (text) b.append(h("div", { class: "words" }, text.nodes));
       bubblesEl.append(b);
+      if (text?.first && showPreviews) { const card = previewCard(text.first, grown); if (m.out) card.classList.add("out"); bubblesEl.append(card); }
       const st = m.status === "failed" ? "Not sent" : m.status === "sending" ? "Sending…" : null;
       if (m.out && st) bubblesEl.append(h("div", { class: "state" + (m.status === "failed" ? " bad" : "") }, st, m.status === "failed" && m.cid ? h("button", { class: "btn bare", onclick: () => submit(m.body, m) }, "Try again") : null));
     }
@@ -286,6 +376,9 @@ function viewMessages(root) {
     msgs = [];
     headEl = h("div", { class: "convhead row" });
     bubblesEl = h("div", { class: "bubbles" }, h("div", { class: "soft" }, t.id == null ? "" : "Loading…"));
+    pinned = true;
+    const box = bubblesEl;
+    box.addEventListener("scroll", () => { pinned = box.scrollHeight - box.scrollTop - box.clientHeight < 80; });
     const input = h("textarea", { rows: 1, placeholder: "Text message", "aria-label": "Message", oninput: (e) => { e.target.style.height = "auto"; e.target.style.height = e.target.scrollHeight + 2 + "px"; }, onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); go(); } } });
     const go = () => { const text = input.value.trim(); if (!text) return; input.value = ""; input.style.height = "auto"; submit(text); };
     const multi = t.addrs.length > 1;
@@ -298,7 +391,7 @@ function viewMessages(root) {
       if (M.open !== t) return;
       msgs = r.messages || [];
       drawBubbles(true);
-      bubblesEl.onscroll = async () => {
+      bubblesEl.onwheel = bubblesEl.onscroll = async () => {
         if (bubblesEl.scrollTop > 40 || !msgs.length || bubblesEl.dataset.busy || bubblesEl.dataset.done) return;
         bubblesEl.dataset.busy = 1;
         try {
@@ -329,7 +422,7 @@ function viewMessages(root) {
     }
     if (ev.msg.t === "sms.event" && ev.msg.message) {
       const m = ev.msg.message;
-      if (M.open && (M.open.id === m.thread || (M.open.id == null && M.open.addrs.some((a) => a.replace(/\D/g, "").slice(-9) === (m.from || m.to || "").replace(/\D/g, "").slice(-9))))) {
+      if (M.open && (M.open.id === m.thread || (M.open.id == null && M.open.addrs.some((a) => tail9(a) === tail9(m.from || m.to))))) {
         if (M.open.id == null) M.open.id = m.thread;
         // Our own optimistic copy is replaced by the phone's record of it.
         const mine = m.out ? msgs.findIndex((x) => x.cid && x.body === m.body && x.status !== "failed") : -1;
@@ -359,7 +452,7 @@ function viewCalls(root) {
     const c = (M.contacts || []).find((c) => c.name.toLowerCase() === number.toLowerCase());
     if (c) number = c.numbers[0];
     if (!/^[\d+*#() .-]{3,}$/.test(number)) return toast("Enter a phone number, or the exact name of a contact.");
-    try { await req({ t: "call.dial", number }); toast(`Calling ${c?.name || number} on the phone`); } catch (e) { toast(why(e)); }
+    callTo(number, c?.name);
   }
   const LABEL = { in: "Incoming", out: "Outgoing", missed: "Missed", rejected: "Declined" };
   function drawLog() {
@@ -370,9 +463,10 @@ function viewCalls(root) {
     for (const c of rows.slice(0, 200)) {
       const who = c.name || contactName(c.number) || c.number || "Private number";
       const mins = c.duration ? `, ${Math.floor(c.duration / 60)}:${String(c.duration % 60).padStart(2, "0")}` : "";
-      log.append(h("li", {}, h("div", { class: "avatar" }, initials(who)),
+      log.append(h("li", {}, avatar(who, contactFor(c.number)),
         h("div", { class: "main" }, h("div", { class: "t" }, who), h("div", { class: "s" + (c.type === "missed" ? " bad" : "") }, `${LABEL[c.type] || c.type}${mins}`)),
         h("div", { class: "meta" }, fmtTime(c.date)),
+        c.number && can("sms") ? h("button", { class: "btn", onclick: () => textTo(c.number, c.name || contactName(c.number)) }, "Text") : null,
         c.number ? h("button", { class: "btn", onclick: () => dial(c.number) }, "Call") : null));
     }
     if (!rows.length) log.append(h("li", { class: "soft" }, q ? "No calls match." : "The call log is empty."));
@@ -380,8 +474,122 @@ function viewCalls(root) {
   const gotCalls = (r) => { calls = r.calls || []; drawLog(); };
   const load = () => req({ t: "call.log", limit: 200 }, 20000, gotCalls).then(gotCalls).catch((e) => log.replaceChildren(failBox(e, load)));
   load();
-  if (!M.contacts) req({ t: "contacts.list" }, 30000).then((r) => { M.contacts = r.contacts || []; drawLog(); }).catch(() => {});
+  if (!M.contacts && can("contacts")) loadContacts(drawLog).catch(() => {});
   listeners.add((ev) => { if (ev.ev === "call" && ev.call.state === "idle") setTimeout(load, 1500); });
+}
+
+// ---------- contacts ----------
+function viewContacts(root) {
+  const side = h("div", { class: "side" }), body = h("div", { class: "body" });
+  const wrap = h("div", { class: "split" + (P.open != null || P.fresh ? " open" : "") }, side, body);
+  root.append(wrap);
+  const search = h("input", { type: "search", placeholder: "Search names and numbers", "aria-label": "Search contacts", oninput: () => drawList() });
+  const add = h("button", { class: "btn", onclick: () => edit(null) }, "New");
+  const list = h("ul", { class: "list pick" });
+  side.append(h("div", { class: "row" }, h("div", { class: "grow" }, search), add), list);
+  const editable = () => M.editable && can("contactedit");
+  const label = (c) => c.name || c.numbers[0] || c.emails?.[0]?.address || "No name";
+  let editing = false;
+
+  function drawList() {
+    add.hidden = !editable();
+    const q = search.value.trim().toLowerCase(), qd = q.replace(/\D/g, "");
+    list.replaceChildren();
+    if (!M.contacts) return list.append(h("li", { class: "soft" }, "Loading…"));
+    const hits = M.contacts.filter((c) => !q || c.name.toLowerCase().includes(q) || (qd.length >= 2 && c.numbers.some((n) => n.replace(/\D/g, "").includes(qd))) || (c.emails || []).some((e) => e.address.toLowerCase().includes(q)));
+    const row = (c) => h("li", { "aria-selected": P.open === c.id ? "true" : null, tabindex: 0, onclick: () => open(c.id), onkeydown: (e) => e.key === "Enter" && open(c.id) },
+      avatar(label(c), c), h("div", { class: "main" }, h("div", { class: "t" }, label(c)), h("div", { class: "s" }, c.numbers[0] || c.emails?.[0]?.address || "")));
+    const fav = q ? [] : hits.filter((c) => c.starred);
+    if (fav.length) list.append(h("li", { class: "letter" }, "Favourites"), ...fav.map(row));
+    let letter = "";
+    for (const c of hits) {
+      const first = (label(c).match(/\p{L}/u)?.[0] || "#").toLocaleUpperCase();
+      if (!q && first !== letter) { letter = first; list.append(h("li", { class: "letter" }, letter)); }
+      list.append(row(c));
+    }
+    if (!hits.length) list.append(h("li", { class: "soft" }, q ? "Nobody matches." : "The phone has no contacts."));
+  }
+
+  function open(id) { P.open = id; editing = false; wrap.classList.add("open"); drawList(); drawOne(); }
+  const back = () => h("button", { class: "btn bare back", "aria-label": "Back to contacts", onclick: () => { P.open = null; editing = false; wrap.classList.remove("open"); drawList(); drawOne(); } }, "‹");
+
+  function drawOne() {
+    if (editing) return;
+    const c = M.contacts?.find((c) => c.id === P.open);
+    if (!c) return body.replaceChildren(emptyState("Everyone on the phone", "Choose someone to text or call them from here." + (editable() ? " New contacts are saved on the phone." : ""), editable() ? ["New contact", () => edit(null)] : null));
+    const lines = h("ul", { class: "list lines" });
+    for (const p of c.phones || []) lines.append(h("li", {}, h("div", { class: "main" }, h("div", { class: "t" }, p.number), h("div", { class: "s" }, p.label || "Phone")),
+      can("sms") ? h("button", { class: "btn", onclick: () => textTo(p.number, c.name) }, "Text") : null,
+      can("calls") ? h("button", { class: "btn main", onclick: () => callTo(p.number, c.name) }, "Call") : null));
+    for (const e of c.emails || []) lines.append(h("li", {}, h("div", { class: "main" }, h("div", { class: "t" }, e.address), h("div", { class: "s" }, `${e.label || "Email"} email`)),
+      h("button", { class: "btn", onclick: () => openLink("mailto:" + e.address) }, "Write")));
+    if (!lines.children.length) lines.append(h("li", { class: "soft" }, "No number or email address."));
+    body.replaceChildren(h("div", { class: "person" },
+      h("div", { class: "who" }, back(), avatar(label(c), c, true), h("div", {}, h("h1", {}, label(c)), c.starred ? h("div", { class: "soft small" }, "Favourite") : null)),
+      lines,
+      editable()
+        ? h("div", { class: "row", style: "margin-top:18px" }, h("button", { class: "btn", onclick: () => edit(c) }, "Edit"), h("button", { class: "btn danger", onclick: () => remove(c) }, "Delete"))
+        : h("p", { class: "soft small", style: "margin-top:18px" }, c.old ? "Update Dragline on the phone to see photos and email addresses, and to change contacts from here." : can("contactedit") ? "To change contacts from here, open Dragline on the phone and allow Change contacts." : "Changing contacts is switched off for this phone under Devices.")));
+  }
+
+  async function remove(c) {
+    if (!confirm(`Delete ${label(c)} from the phone's contacts?`)) return;
+    try {
+      await req({ t: "contacts.delete", contact: c.id }, 20000);
+      P.open = null; wrap.classList.remove("open");
+      M.contacts = M.contacts.filter((x) => x.id !== c.id); setContacts({ contacts: M.contacts, editable: M.editable });
+      drawList(); drawOne(); toast(`${label(c)} deleted on the phone`);
+    } catch (e) { toast(why(e)); }
+  }
+
+  const PHONE_TYPES = [[2, "Mobile"], [1, "Home"], [3, "Work"], [7, "Other"]], EMAIL_TYPES = [[1, "Home"], [2, "Work"], [3, "Other"]];
+  function edit(c, number) {
+    editing = true; wrap.classList.add("open");
+    if (!c) { P.open = null; drawList(); }
+    const d = { name: c?.name || "", phones: (c?.phones || []).map((p) => ({ ...p })), emails: (c?.emails || []).map((e) => ({ ...e })) };
+    if (number) d.phones.push({ number, type: 2, custom: "" });
+    if (!d.phones.length) d.phones.push({ number: "", type: 2, custom: "" });
+    const name = h("input", { type: "text", value: d.name, placeholder: "Name", "aria-label": "Name", oninput: (e) => { d.name = e.target.value; } });
+    const group = (items, field, types, kind, what) => {
+      const box = h("div", { class: "fields" });
+      const draw = () => {
+        box.replaceChildren(...items.map((it, i) => {
+          const known = types.some(([t]) => t === it.type);
+          return h("div", { class: "row" },
+            h("div", { class: "grow" }, h("input", { type: kind, value: it[field], placeholder: what, "aria-label": what, oninput: (e) => { it[field] = e.target.value; } })),
+            h("select", { class: "field kind", "aria-label": `Kind of ${what.toLowerCase()}`, onchange: (e) => { it.type = +e.target.value; it.custom = ""; } },
+              (known ? types : types.concat([[it.type, it.label || "Other"]])).map(([t, text]) => h("option", { value: t, selected: t === it.type }, text))),
+            h("button", { class: "btn bare", "aria-label": `Remove this ${what.toLowerCase()}`, onclick: () => { items.splice(i, 1); draw(); } }, "Remove"));
+        }), h("button", { class: "btn bare", onclick: () => { items.push({ [field]: "", type: types[0][0], custom: "" }); draw(); box.querySelectorAll("input")[items.length - 1]?.focus(); } }, `Add ${what.toLowerCase()}`));
+      };
+      draw();
+      return box;
+    };
+    const cancel = () => { editing = false; drawOne(); };
+    const save = h("button", { class: "btn main", onclick: async () => {
+      const msg = { t: "contacts.save", name: d.name.trim(), phones: d.phones.filter((p) => p.number.trim()).map((p) => ({ number: p.number.trim(), type: p.type, custom: p.custom || "" })), emails: d.emails.filter((e) => e.address.trim()).map((e) => ({ address: e.address.trim(), type: e.type, custom: e.custom || "" })) };
+      if (c) msg.contact = c.id;
+      if (!msg.name && !msg.phones.length && !msg.emails.length) return toast("Give the contact a name, a number or an email address.");
+      save.disabled = true;
+      try {
+        const r = await req(msg, 20000);
+        await loadContacts();
+        editing = false; P.open = r.contact ?? c?.id ?? null;
+        drawList(); drawOne(); toast("Saved on the phone");
+        list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+      } catch (e) { save.disabled = false; toast(why(e)); }
+    } }, "Save on the phone");
+    body.replaceChildren(h("form", { class: "person", onsubmit: (e) => e.preventDefault() },
+      h("div", { class: "who" }, h("h1", {}, c ? `Edit ${label(c)}` : "New contact")),
+      h("h3", {}, "Name"), name, h("h3", {}, "Phone numbers"), group(d.phones, "number", PHONE_TYPES, "tel", "Number"),
+      h("h3", {}, "Email addresses"), group(d.emails, "address", EMAIL_TYPES, "email", "Email address"),
+      h("div", { class: "row", style: "margin-top:18px" }, save, h("button", { class: "btn", type: "button", onclick: cancel }, "Cancel"))));
+    name.focus();
+  }
+
+  const start = () => { drawList(); if (P.fresh) { const n = P.fresh; P.fresh = null; if (editable()) return edit(null, n); } drawOne(); };
+  start();
+  loadContacts(() => { drawList(); drawOne(); }).catch((e) => { if (!M.contacts) { side.replaceChildren(); body.replaceChildren(failBox(e, () => show("contacts"))); } });
 }
 
 // ---------- notifications ----------
@@ -682,7 +890,8 @@ function viewDevices(root) {
     ["Links", ["open", "Links shared from the phone open here"], ["open", "Send links to the phone"]],
     ["Text messages", null, ["sms", "Read and send texts from here"]],
     ["Calls", null, ["calls", "See, place and answer calls from here"]],
-    ["Contacts", null, ["contacts", "Show names for numbers"]],
+    ["Contacts", null, ["contacts", "See the phone's contacts, with names and photos for numbers"]],
+    ["Changing contacts", null, ["contactedit", "Add, change and delete contacts from here"]],
     ["Ring", null, ["ring", "Make the phone ring to find it"]],
   ];
   const PERM = { ok: "", off: "switched off on the phone", "needs-permission": "needs permission on the phone" };
@@ -741,6 +950,8 @@ function viewDevices(root) {
   const g2 = h("div", { class: "switches" });
   g2.append(h("label", { for: "c-notif" }, h("div", {}, "Desktop notifications"), h("div", { class: "soft small" }, "Pop up the phone's notifications on this desktop. They are always listed under Notifications.")),
     h("input", { type: "checkbox", class: "switch", id: "c-notif", checked: cfg.notifications.show, onchange: (e) => api("/api/config", { notifications: { show: e.target.checked } }).catch((er) => toast(er.message)) }));
+  g2.append(h("label", { for: "c-prev" }, h("div", {}, "Link previews"), h("div", { class: "soft small" }, "Show the title and picture of links in text messages. This computer fetches them, so the linked site sees its address, as it would see the phone's.")),
+    h("input", { type: "checkbox", class: "switch", id: "c-prev", checked: cfg.messages?.previews !== false, onchange: (e) => api("/api/config", { messages: { previews: e.target.checked } }).catch((er) => toast(er.message)) }));
   toggles.append(g2);
   if (cfg.notifications.muted.length) toggles.append(h("p", { class: "soft small", style: "margin-top:12px" }, "Muted apps: ", cfg.notifications.muted.map((pkg) => h("button", { class: "btn bare", title: "Unmute", onclick: () => api("/api/config", { notifications: { muted: cfg.notifications.muted.filter((x) => x !== pkg) } }) }, `${pkg} ×`))));
   if (!st.caps.clipboard) toggles.append(h("p", { class: "warn small" }, "Clipboard sync is unavailable: this desktop does not offer the wlr-data-control protocol."));

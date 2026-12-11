@@ -107,7 +107,7 @@ object Hub : Core.Callback {
     fun remoteSends(peer: String, key: String): Boolean = peerInfo[peer]?.optJSONObject("send")?.optBoolean(key, key != "notifications") ?: (key != "notifications")
 
     val SEND_KEYS = listOf("clipboard", "notifications", "files", "screen", "input", "open")
-    val ALLOW_KEYS = listOf("clipboard", "notifications", "files", "screen", "control", "open", "sms", "calls", "contacts", "ring")
+    val ALLOW_KEYS = listOf("clipboard", "notifications", "files", "screen", "control", "open", "sms", "calls", "contacts", "contactedit", "ring")
 
     fun send(peer: String, head: JSONObject, blob: ByteArray? = null, cls: Int = Core.RELIABLE, ttl: Int = 0): Int =
         if (!started) 1 else try { Core.send(peer, cls, ttl, head.toString(), blob) } catch (e: Throwable) { 3 }
@@ -177,7 +177,8 @@ object Hub : Core.Callback {
             t == "notif.dismiss" || t == "notif.action" || t == "notif.icon" -> NotifService.handle(peer, t, h)
             t == "notif.post" || t == "notif.remove" || t == "notif.sync" -> FromDesktop.notif(peer, t, h)
             t == "share" -> FromDesktop.share(peer, h)
-            t.startsWith("sms.") || t == "contacts.list" -> Sms.handle(peer, t, h)
+            t.startsWith("sms.") -> Sms.handle(peer, t, h)
+            t.startsWith("contacts.") -> People.handle(peer, t, h)
             t.startsWith("call.") -> Calls.handle(peer, t, h)
             t.startsWith("pin.") -> ControlService.handle(peer, t, h)
             t == "screen.start" -> Cast.onStart(peer, h)
@@ -216,7 +217,7 @@ object Hub : Core.Callback {
             send(id, jo(
                 "t" to "info", "name" to deviceName, "kind" to "phone", "version" to BuildConfig.VERSION_NAME,
                 "os" to "Android ${Build.VERSION.RELEASE}", "model" to "${Build.MANUFACTURER} ${Build.MODEL}",
-                "features" to JSONArray(listOf("clipboard", "notifications", "sms", "calls", "contacts", "files", "screen", "control", "ring", "open", "vp8")),
+                "features" to JSONArray(listOf("clipboard", "notifications", "sms", "calls", "contacts", "contactedit", "files", "screen", "control", "ring", "open", "vp8")),
                 "battery" to b.first, "charging" to b.second, "sims" to Sms.sims(), "perms" to Perms.map(app),
                 "allow" to allow, "send" to sendMap
             ))

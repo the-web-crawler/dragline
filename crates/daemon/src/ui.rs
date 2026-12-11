@@ -62,6 +62,9 @@ pub async fn serve(app: Arc<App>, port: u16) -> anyhow::Result<()> {
         .route("/api/allow", post(allow))
         .route("/api/manual", post(manual))
         .route("/api/config", post(config))
+        .route("/api/preview", get(preview))
+        .route("/api/preview/img", get(preview_img))
+        .route("/api/open", post(open_link))
         .route("/ws", get(ws))
         .layer(axum::middleware::from_fn_with_state(ui.clone(), need_token));
     let router = Router::new()
@@ -109,7 +112,8 @@ async fn same_site(State(ui): S, req: Request, next: Next) -> Response {
     h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
     h.insert("x-frame-options", HeaderValue::from_static("DENY"));
     h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
-    h.insert("cache-control", HeaderValue::from_static("no-store"));
+    // Nothing is kept by the browser unless a handler says it may be.
+    h.entry("cache-control").or_insert(HeaderValue::from_static("no-store"));
     h.insert("content-security-policy", HeaderValue::from_static("default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"));
     res
 }
@@ -210,9 +214,15 @@ async fn send(State(ui): S, Json(v): Json<Value>) -> Response {
 async fn do_request(ui: &Ui, v: &Value) -> Result<Msg, String> {
     let (Some(peer), Some(msg)) = (v.get("peer").and_then(Value::as_str), v.get("msg")) else { return Err("missing peer or msg".into()) };
     let p = ui.app.node.peer(peer).ok_or("no such device")?;
-    ui.app.gate(peer, msg.get("t").and_then(Value::as_str).unwrap_or(""))?;
+    let t = msg.get("t").and_then(Value::as_str).unwrap_or("");
+    ui.app.gate(peer, t)?;
     let timeout = Duration::from_millis(v.get("timeout").and_then(Value::as_u64).unwrap_or(15_000).clamp(500, 120_000));
-    p.request(Msg::from_head(msg.clone()), timeout).await.map_err(|e| e.to_string())
+    let answer = p.request(Msg::from_head(msg.clone()), timeout).await.map_err(|e| e.to_string());
+    if matches!(t, "contacts.save" | "contacts.delete") {
+        // Names may have changed everywhere they are shown.
+        ui.app.answers.lock().unwrap().retain(|k, _| k.0 != peer);
+    }
+    answer
 }
 
 async fn request(State(ui): S, Json(v): Json<Value>) -> Response {
@@ -236,10 +246,53 @@ async fn blob(State(ui): S, Query(q): Query<BlobQ>) -> Response {
             // Only ever served as an image or a download, never as a page.
             let mime = m.str("mime").unwrap_or("application/octet-stream");
             let safe = if mime.starts_with("image/") && mime != "image/svg+xml" || mime.starts_with("video/") || mime.starts_with("audio/") { mime } else { "application/octet-stream" };
-            ([(header::CONTENT_TYPE, safe.to_string())], m.blob).into_response()
+            // A message attachment never changes, and a contact photo's address
+            // changes when the photo does: the browser may keep both.
+            let keep = matches!(msg.get("t").and_then(Value::as_str), Some("sms.part" | "contacts.photo"));
+            ([(header::CONTENT_TYPE, safe.to_string()), (header::CACHE_CONTROL, if keep { "private, max-age=2592000, immutable" } else { "no-store" }.to_string())], m.blob).into_response()
         }
         Ok(m) => (StatusCode::NOT_FOUND, m.str("detail").unwrap_or("not available").to_string()).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, e).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct LinkQ {
+    url: String,
+}
+
+fn previews_on(ui: &Ui) -> bool {
+    ui.app.cfg.read().unwrap().messages.previews
+}
+
+/// What a link in a text message says about itself.
+async fn preview(State(ui): S, Query(q): Query<LinkQ>) -> Response {
+    if !previews_on(&ui) {
+        return Json(json!({ "none": true })).into_response();
+    }
+    ([(header::CACHE_CONTROL, "private, max-age=3600")], Json(crate::preview::preview(&q.url).await)).into_response()
+}
+
+async fn preview_img(State(ui): S, Query(q): Query<LinkQ>) -> Response {
+    if !previews_on(&ui) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match crate::preview::image(&q.url).await {
+        Ok((mime, body)) => ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "private, max-age=86400".to_string())], body).into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Opens a link from a message in the user's own browser.
+async fn open_link(Json(v): Json<Value>) -> Response {
+    let url = v.get("url").and_then(Value::as_str).unwrap_or("");
+    let ok = url.len() < 4000 && !url.chars().any(char::is_control) && ["http://", "https://", "mailto:"].iter().any(|p| url.len() > p.len() && url[..p.len()].eq_ignore_ascii_case(p));
+    if !ok {
+        return bad("not a link that can be opened");
+    }
+    match std::process::Command::new("xdg-open").arg(url).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+        Ok(_) => Json(json!({})).into_response(),
+        Err(e) => bad(e),
     }
 }
 

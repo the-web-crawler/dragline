@@ -9,6 +9,7 @@ mod clip;
 mod config;
 mod inject;
 mod notify;
+mod preview;
 mod ui;
 mod wl;
 

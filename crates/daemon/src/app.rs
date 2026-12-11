@@ -75,7 +75,7 @@ pub fn cacheable(msg: &Value) -> bool {
 /// What a phone may be allowed to do here (this computer's `allow` halves).
 pub const FEATURES: [&str; 6] = ["clipboard", "notifications", "files", "input", "screen", "open"];
 /// What this computer may do towards a phone (its `send` halves).
-pub const SENDS: [&str; 10] = ["clipboard", "notifications", "files", "screen", "control", "open", "sms", "calls", "contacts", "ring"];
+pub const SENDS: [&str; 11] = ["clipboard", "notifications", "files", "screen", "control", "open", "sms", "calls", "contacts", "contactedit", "ring"];
 
 /// Which `send` half governs a message this computer is about to send, if any.
 pub fn send_feature(t: &str) -> Option<&'static str> {
@@ -86,6 +86,7 @@ pub fn send_feature(t: &str) -> Option<&'static str> {
         "notif.post" | "notif.remove" => "notifications",
         _ if t.starts_with("sms.") => "sms",
         _ if t.starts_with("call.") => "calls",
+        "contacts.save" | "contacts.delete" => "contactedit",
         _ if t.starts_with("contacts.") => "contacts",
         _ if t.starts_with("fs.") => "files",
         _ if t.starts_with("pin.") => "control",
@@ -94,7 +95,7 @@ pub fn send_feature(t: &str) -> Option<&'static str> {
     })
 }
 
-const WORDS: [(&str, &str); 10] = [("clipboard", "Sending the clipboard is"), ("notifications", "Sending notifications is"), ("files", "Browsing the phone's files is"), ("screen", "Viewing the phone's screen is"), ("control", "Controlling the phone is"), ("open", "Sending links is"), ("sms", "Text messages are"), ("calls", "Calls are"), ("contacts", "Contacts are"), ("ring", "Ringing the phone is")];
+const WORDS: [(&str, &str); 11] = [("contactedit", "Changing contacts is"), ("clipboard", "Sending the clipboard is"), ("notifications", "Sending notifications is"), ("files", "Browsing the phone's files is"), ("screen", "Viewing the phone's screen is"), ("control", "Controlling the phone is"), ("open", "Sending links is"), ("sms", "Text messages are"), ("calls", "Calls are"), ("contacts", "Contacts are"), ("ring", "Ringing the phone is")];
 
 impl App {
     pub async fn start(node: Node, cfg: Config, cfg_path: PathBuf, token: String, mut events: mpsc::Receiver<Event>) -> Arc<App> {

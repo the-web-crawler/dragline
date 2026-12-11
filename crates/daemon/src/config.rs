@@ -25,6 +25,7 @@ pub struct Config {
     pub keyboard: Keyboard,
     pub screen: Screen,
     pub notifications: Notifications,
+    pub messages: Messages,
     /// Open Dragline in its own window (needs a Chromium-family browser) instead of
     /// a tab in the default browser.
     pub window: bool,
@@ -62,6 +63,19 @@ pub struct Notifications {
     pub show: bool,
     /// Android package names never shown here.
     pub muted: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Messages {
+    /// Fetch a title and picture for links in text messages. The linked site sees
+    /// this computer's address, as it would if the phone previewed the link.
+    pub previews: bool,
+}
+impl Default for Messages {
+    fn default() -> Self {
+        Messages { previews: true }
+    }
 }
 
 fn yes() -> bool {
@@ -106,6 +120,7 @@ impl Default for Config {
             keyboard: Keyboard::default(),
             screen: Screen::default(),
             notifications: Notifications::default(),
+            messages: Messages::default(),
             window: true,
         }
     }

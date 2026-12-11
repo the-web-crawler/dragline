@@ -29,7 +29,8 @@ class DeviceActivity : Activity() {
         Item("Control", Dir("input", "Use this phone as the computer's touchpad and keyboard."), Dir("control", "The computer can tap, swipe and type on this phone.", "control")),
         Item("Links and shared files", Dir("open", "Share links, text and files to the computer."), Dir("open", "Links and text sent from the computer show up here.", "post")),
         Item("Text messages", null, Dir("sms", "The computer can read and send texts.", "sms")),
-        Item("Contacts", null, Dir("contacts", "The computer can show names for numbers.", "contacts")),
+        Item("Contacts", null, Dir("contacts", "The computer can show your contacts and their photos.", "contacts")),
+        Item("Changing contacts", null, Dir("contactedit", "The computer can add, change and delete contacts.", "contactedit")),
         Item("Calls", null, Dir("calls", "The computer sees who is calling and can answer, hang up and dial.", "calls")),
         Item("Ring", null, Dir("ring", "The computer can make this phone ring so you can find it.")),
     )

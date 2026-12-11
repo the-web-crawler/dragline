@@ -25,6 +25,7 @@ object Perms {
 
     fun sms(ctx: Context) = has(ctx, *SMS)
     fun contacts(ctx: Context) = has(ctx, *CONTACTS)
+    fun contactEdit(ctx: Context) = has(ctx, Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS)
     fun calls(ctx: Context) = has(ctx, *CALLS)
     fun postNotifications(ctx: Context) = Build.VERSION.SDK_INT < 33 || has(ctx, Manifest.permission.POST_NOTIFICATIONS)
 
@@ -91,7 +92,8 @@ object Perms {
             open(it, Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
         },
         Perm("sms", "Text messages", "To read and send texts from the desktop.", ::sms) { it.requestPermissions(SMS, 2) },
-        Perm("contacts", "Contacts", "To show names instead of numbers.", ::contacts) { it.requestPermissions(CONTACTS, 3) },
+        Perm("contacts", "Contacts", "To show names and photos instead of numbers.", ::contacts) { it.requestPermissions(CONTACTS, 3) },
+        Perm("contactedit", "Change contacts", "To add, change and delete contacts from the desktop.", ::contactEdit) { it.requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS), 6) },
         Perm("calls", "Phone calls", "To show who is calling and to answer, hang up or dial from the desktop.", ::calls) { it.requestPermissions(CALLS, 4) },
         Perm("files", "All files", "So the desktop can browse this phone's storage, and downloads land in Downloads.", ::files) {
             if (Build.VERSION.SDK_INT >= 30) open(it, Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, true)
@@ -107,7 +109,7 @@ object Perms {
         fun s(ok: Boolean) = if (ok) "ok" else "needs-permission"
         return jo(
             "clipboard" to "ok", "ring" to "ok", "screen" to "ok",
-            "notifications" to s(notificationListener(ctx)), "sms" to s(sms(ctx)), "contacts" to s(contacts(ctx)),
+            "notifications" to s(notificationListener(ctx)), "sms" to s(sms(ctx)), "contacts" to s(contacts(ctx)), "contactedit" to s(contactEdit(ctx)),
             "calls" to s(calls(ctx)), "files" to s(files(ctx)), "control" to s(accessibility(ctx)),
             "clipboard_auto" to s(accessibility(ctx)), "background" to s(batteryExempt(ctx)),
         )

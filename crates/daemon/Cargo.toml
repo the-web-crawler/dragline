@@ -34,3 +34,4 @@ openh264 = "0.6"
 libc = "0.2"
 futures-util = "0.3"
 ksni = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip"] }

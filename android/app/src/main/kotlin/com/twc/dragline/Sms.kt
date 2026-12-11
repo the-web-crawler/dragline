@@ -62,20 +62,8 @@ object Sms {
         return loadBook()[t]
     }
 
-    private fun contacts(ctx: Context): JSONArray {
-        val byName = LinkedHashMap<String, LinkedHashSet<String>>()
-        val cols = arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER)
-        ctx.contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI, cols, null, null, ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " COLLATE LOCALIZED ASC")?.use { c ->
-            while (c.moveToNext()) {
-                val n = c.getString(0) ?: continue
-                val num = c.getString(1) ?: continue
-                byName.getOrPut(n) { LinkedHashSet() }.add(num.replace(" ", ""))
-            }
-        }
-        val out = JSONArray()
-        for ((n, nums) in byName) out.put(jo("name" to n, "numbers" to JSONArray(nums.toList())))
-        return out
-    }
+    /** Names were changed: look them up afresh. */
+    fun forgetNames() { book = null; threadsMemo = null }
 
     fun sims(): JSONArray {
         val out = JSONArray()
@@ -92,18 +80,14 @@ object Sms {
 
     fun handle(peer: String, t: String, h: JSONObject) {
         val ctx = Hub.app
-        if (t == "contacts.list") {
-            if (!Hub.gate(peer, h, "contacts", Perms.contacts(ctx), "Contacts")) return
-            Hub.reply(peer, h, jo("contacts" to contacts(ctx)))
-            return
-        }
         if (!Hub.gate(peer, h, "sms", Perms.sms(ctx), "Text messages")) return
         when (t) {
             "sms.threads" -> Hub.reply(peer, h, jo("threads" to threads(ctx, h.optInt("limit", 200))))
             "sms.messages" -> Hub.reply(peer, h, jo("messages" to messages(ctx, h.optLong("thread"), if (h.has("before")) h.optLong("before") else Long.MAX_VALUE, h.optInt("limit", 50))))
             "sms.send" -> send(ctx, peer, h)
             "sms.part" -> {
-                val id = h.optString("id")
+                // Not "id": that field carries the request's own number.
+                val id = h.optString("part")
                 val uri = Uri.parse("content://mms/part/$id")
                 try {
                     val mime = ctx.contentResolver.query(uri, arrayOf("ct"), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "application/octet-stream"

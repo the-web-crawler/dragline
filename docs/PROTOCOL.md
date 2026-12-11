@@ -66,8 +66,13 @@ desktop as the source.
 | `sms.threads` | request | `limit`. Reply: `threads: [{id, addrs: [string], names: [string], snippet, date, read, count}]` newest first |
 | `sms.messages` | request | `thread`, `before` (date, optional), `limit`. Reply: `messages: [{id, kind: "sms"\|"mms", thread, from, out, body, date, read, status, parts: [{id, mime, name}]}]` oldest first |
 | `sms.send` | request, TTL 120 s | `to: [string]`, `body`, `cid` (client id; the phone ignores a `cid` it has already handled), `sim` (optional). Reply means "handed to the radio"; the result follows as `sms.status`. |
-| `sms.part` | request | `id`. Reply (bulk) blob = the MMS attachment; `mime`. |
-| `contacts.list` | request | Reply: `contacts: [{name, numbers: [string]}]` |
+| `sms.part` | request | `part` (a part's `id` from `sms.messages`). Reply (bulk) blob = the MMS attachment; `mime`. |
+| `contacts.list` | request | Reply: `contacts: [{id, name, starred, photo, numbers: [string], phones: [{number, type, custom, label}], emails: [{address, type, custom, label}]}]` and `editable` (changes would be accepted). `photo` is empty, or a token that changes when the photo does. `type` is Android's number for the kind (mobile, home, work…), `custom` its text when the kind is a custom one, `label` either of them in words. |
+| `contacts.photo` | request | `contact`, `big` (optional: full size instead of thumbnail). Reply (bulk) blob = the photo; `mime`. |
+| `contacts.save` | request | `contact` (omit to create), `name`, `phones: [{number, type, custom}]`, `emails: [{address, type, custom}]`. Numbers and addresses replace the contact's existing ones. Reply: `contact`. |
+| `contacts.delete` | request | `contact` |
+
+A request's own fields must not be called `id`: that name carries the request number.
 | `call.log` | request | `limit`. Reply: `calls: [{number, name, type: "in"\|"out"\|"missed"\|"rejected", date, duration}]` |
 | `call.dial` | request | `number` |
 | `call.answer` `call.end` `call.silence` | request | |
@@ -96,7 +101,7 @@ that peer, and on Android against the system permission as well. A refused reque
 `err: "denied"` (switched off in Dragline) or `err: "permission"` (Android has not granted it).
 
 Desktop switches: `clipboard`, `notifications`, `files`, `input`, `screen`, `open`.
-Phone switches: `clipboard`, `notifications`, `sms`, `calls`, `contacts`, `files`, `screen`, `control`, `ring`.
+Phone switches: `clipboard`, `notifications`, `sms`, `calls`, `contacts`, `contactedit`, `files`, `screen`, `control`, `ring`.
 
 ## Errors without a request
 
@@ -125,6 +130,7 @@ sends `info` again whenever one changes, so both UIs can say "off on the other d
 | Text messages | | computer `send.sms`, phone `allow.sms` |
 | Calls | | computer `send.calls`, phone `allow.calls` |
 | Contacts | | computer `send.contacts`, phone `allow.contacts` |
+| Changing contacts | | computer `send.contactedit`, phone `allow.contactedit` |
 | Ring | | computer `send.ring`, phone `allow.ring` |
 
 A sender whose `send` half is off does not send, and hides or disables that part of
