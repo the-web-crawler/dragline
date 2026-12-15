@@ -1,5 +1,7 @@
 # Dragline
 
+**[dragline.twc-pages.arachnida-apps.com](https://dragline.twc-pages.arachnida-apps.com)**: what it does, downloads and setup.
+
 Your phone and your computer, held together by a line that does not let go.
 
 Dragline links an Android phone to a Linux desktop: shared clipboard, text messages,
@@ -49,6 +51,20 @@ other side the switch says so.
 ## Install
 
 ### Computer
+
+On Debian 12+, Ubuntu 22.04+ and their relatives (x86-64), download the `.deb` from the
+[releases page](../../releases), then:
+
+```sh
+sudo apt install ./dragline_*_amd64.deb
+dragline service install               # start now and at every login
+dragline open                          # opens Dragline's window
+```
+
+To build the package yourself, run `packaging/deb/build.sh --portable`, which needs only
+podman or docker and writes to `target/deb/`.
+
+Anywhere else, install from source:
 
 ```sh
 cargo install --path crates/daemon     # installs the `dragline` binary
@@ -229,6 +245,9 @@ crates/core      protocol, session, ladder, pairing, relay client, file service
 crates/daemon    the `dragline` desktop daemon, CLI and web UI
 crates/relay     the optional relay server
 crates/android   JNI bridge used by the app
+site/            the website (GitHub Pages)
+packaging/deb    the Debian package
+fastlane/        the app store listing
 android/         the Android app (its terminal screen is xterm.js, MIT, in assets/term)
 docs/PROTOCOL.md the messages the two sides exchange
 ```

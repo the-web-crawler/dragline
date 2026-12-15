@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dragline: link an Android phone to a Linux computer</title>
+<meta name="description" content="Texts, calls, notifications, clipboard, files and screens shared between an Android phone and a Linux computer, over a connection that stays up. Free software, no account.">
+<meta name="theme-color" content="#0b6670">
+<link rel="canonical" href="https://dragline.twc-pages.arachnida-apps.com/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Dragline">
+<meta property="og:description" content="Your phone and your computer, on a line that doesn't let go.">
+<meta property="og:url" content="https://dragline.twc-pages.arachnida-apps.com/">
+<meta property="og:image" content="https://dragline.twc-pages.arachnida-apps.com/img/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/familjen-grotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="hero">
+  <nav class="bar" aria-label="Main">
+    <a class="brand" href="#top" id="top"><img src="icon.svg" alt="" width="30" height="30">Dragline</a>
+    <a href="#get">Download</a>
+    <a href="https://github.com/the-web-crawler/dragline">Source code</a>
+  </nav>
+
+  <div class="pitch">
+    <h1>Your phone and your computer, on a line that doesn’t let go</h1>
+    <div>
+      <p>Dragline connects an Android phone to a Linux computer: texts, calls, notifications, clipboard, files, and each one’s screen on the other.</p>
+      <p class="acts"><a class="go" href="#get">Download Dragline</a> <span>Free software. No account.</span></p>
+    </div>
+  </div>
+
+  <div class="line" id="line">
+    <svg aria-hidden="true">
+      <path class="slack" /><path class="thread" />
+      <g class="desk"><rect x="-74" y="-50" width="74" height="50" rx="5"/><path d="M-37 0v13M-54 13h34"/></g>
+      <g class="phone"><rect x="0" y="-40" width="36" height="70" rx="7"/><path d="M13 23h10"/></g>
+      <circle class="end a" r="5"/><circle class="end b" r="5"/><circle class="knot" r="9"/>
+    </svg>
+    <div class="routes" role="group" aria-label="Routes between the phone and the computer">
+      <button type="button" aria-pressed="false">USB</button>
+      <button type="button" aria-pressed="true">Wi-Fi</button>
+      <button type="button" aria-pressed="true">Tailscale</button>
+      <button type="button" aria-pressed="false">Direct</button>
+      <button type="button" aria-pressed="true">Relay</button>
+    </div>
+    <p class="say" role="status">Connected over Wi-Fi. Switch it off and see what happens.</p>
+  </div>
+</header>
+
+<main>
+  <section class="look" aria-label="What it looks like">
+    <img class="win" src="img/messages.webp" width="2240" height="1400" alt="Dragline on the computer, showing a text conversation with a picture, and the line to the phone along the top.">
+    <div class="hand"><img src="img/phone.webp" width="720" height="1600" alt="Dragline on the phone, connected to a computer, with buttons for touchpad, screen, files and clipboard."></div>
+  </section>
+
+  <section class="both">
+    <h2>What each one gets from the other</h2>
+    <div>
+      <h3>At your computer</h3>
+      <ul>
+        <li>Read and send texts, with pictures and link previews</li>
+        <li>See who is calling, then answer, decline or dial</li>
+        <li>Get the phone’s notifications, and reply to them</li>
+        <li>See the phone’s screen, hear its apps, tap and type on it</li>
+        <li>Browse the phone’s files and contacts</li>
+        <li>Make a lost phone ring</li>
+      </ul>
+    </div>
+    <div>
+      <h3>On your phone</h3>
+      <ul>
+        <li>Use it as a touchpad and full keyboard for the computer</li>
+        <li>See the computer’s screen</li>
+        <li>Open the folders the computer shares, and send files to it</li>
+        <li>Send links to the computer</li>
+        <li>Use a terminal on the computer, once you allow it there</li>
+      </ul>
+    </div>
+    <p class="note">The clipboard goes both ways: copy on one, paste on the other. Everything has its own switch in each direction, and neither device can turn on something the other has refused.</p>
+  </section>
+
+  <section class="get" id="get">
+    <h2>Set it up</h2>
+    <ol>
+      <li>
+        <h3>Install it on the computer</h3>
+        <p>For Debian 12 or newer, Ubuntu 22.04 or newer, and systems based on them, on Intel and AMD processors.</p>
+        <p><a class="go" href="https://github.com/the-web-crawler/dragline/releases/download/v0.2.0/dragline_0.2.0_amd64.deb">Download the .deb</a></p>
+        <p>Then, in a terminal in the folder you saved it to:</p>
+        <pre><code>sudo apt install ./dragline_0.2.0_amd64.deb
+dragline service install
+dragline open</code></pre>
+        <p class="small">On another distribution, <a href="https://github.com/the-web-crawler/dragline#install">install from source</a>.</p>
+      </li>
+      <li>
+        <h3>Install it on the phone</h3>
+        <p>For Android 8 or newer. Open the file on the phone, and allow your browser to install apps if Android asks.</p>
+        <p><a class="go" href="https://github.com/the-web-crawler/dragline/releases/download/v0.2.0/dragline-0.2.0.apk">Download the Android app</a></p>
+        <details>
+          <summary>Android says “Restricted setting”</summary>
+          <p>Android does this for apps that don’t come from a store. In the phone’s settings, open Apps, then Dragline. Tap the three dots at the top right and choose Allow restricted settings. Then go back and turn the permission on.</p>
+        </details>
+      </li>
+      <li>
+        <h3>Pair them</h3>
+        <p>Put both on the same Wi-Fi. On the computer, open Devices and choose Show a pairing code. On the phone, tap Pair a desktop and type the code. You only do this once.</p>
+      </li>
+    </ol>
+  </section>
+
+  <section class="know">
+    <h2>Before you install</h2>
+    <dl>
+      <dt>Some desktops get less</dt>
+      <dd>Clipboard sharing, the touchpad and keyboard, and seeing the computer’s screen need a Wayland desktop such as sway, Hyprland, river or labwc. They don’t work yet on GNOME, KDE Plasma or X11. Everything else does.</dd>
+      <dt>Calls stay on the phone</dt>
+      <dd>You can answer and dial from the computer, but you talk and listen on the phone. Android doesn’t let apps move a call’s sound.</dd>
+      <dt>Your data stays between your devices</dt>
+      <dd>Traffic is encrypted from one device to the other, and only devices you have paired can connect. There is no Dragline server and no tracking. A relay is used only if you set up your own, and it can’t read what passes through.</dd>
+      <dt>It is young</dt>
+      <dd>Dragline is at version 0.2.0 and has not had an independent security review. The code is open under the GPL, version 3, and <a href="https://github.com/the-web-crawler/dragline/issues">problems can be reported on GitHub</a>.</dd>
+    </dl>
+  </section>
+</main>
+
+<footer>
+  <p>A dragline is the thread a spider trails behind it, so that it can always find its way back.</p>
+  <p><a href="https://github.com/the-web-crawler/dragline">Source code</a> <a href="https://github.com/the-web-crawler/dragline/releases">All downloads</a> <a href="https://arachnida-apps.com">Arachnida Apps</a></p>
+</footer>
+<script src="line.js"></script>
+</body>
+</html>
