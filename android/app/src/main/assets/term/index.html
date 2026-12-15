@@ -19,7 +19,7 @@
 //   Android.input(base64)       keys for the shell
 //   Android.size(cols, rows)    the screen changed size
 //   Android.ack(n)              output up to byte n has been drawn
-//   out(base64, n), ended(text), key(name), mod(name, on), paste(base64), zoom(step)
+//   out(base64, n), ended(text), key(name), mod(name, on), paste(base64), typed(base64), zoom(step)
 const term = new Terminal({
   cursorBlink: true, fontSize: 13, fontFamily: "monospace", scrollback: 5000, allowProposedApi: false,
   theme: { background: "#0e1116", foreground: "#e9ecf1", cursor: "#7cc4a4", selectionBackground: "#3a4a5a" },
@@ -63,6 +63,8 @@ function key(name) {
   send(withMods(s));
   term.focus();
 }
+// From the on-screen keyboard, which Android handles itself (TermInput.kt) and not this page.
+function typed(b) { term.input(new TextDecoder().decode(unb64(b)), true); }
 function paste(b) { term.paste(new TextDecoder().decode(unb64(b))); }
 function zoom(step) { term.options.fontSize = Math.max(8, Math.min(28, term.options.fontSize + step)); fit.fit(); }
 

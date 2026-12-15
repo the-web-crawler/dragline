@@ -1,3 +1,5 @@
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Properties
 
 plugins {
@@ -22,6 +24,8 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "0.1.0"
+        // When this APK was built, so the computer can say which build a phone is running.
+        buildConfigField("String", "BUILD", "\"${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))}\"")
     }
 
     signingConfigs {

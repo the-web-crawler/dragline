@@ -34,7 +34,9 @@ class ControlService : AccessibilityService() {
     }
 
     private var lastClipProbe = 0L
-    private val copyWords = listOf("copy", "copied", "cut", "kopier", "copi", "kopi")
+    // "Copy", "Copied to clipboard", "Cut", and the same in a few other languages; as whole
+    // words, so that "shortcut" or "copyright" is not taken for one.
+    private val copyWords = Regex("""\b(copy|copied|cut|copiado|copiar|copié|copiato|kopi\w*)\b""")
 
     override fun onServiceConnected() {
         instance = this
@@ -48,23 +50,54 @@ class ControlService : AccessibilityService() {
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
         if (!Hub.started) return
-        val likelyCopy = when (e.eventType) {
-            // Android 13+ shows a clipboard preview from the system UI whenever anything is copied. It
-            // arrives as an untitled system window (the shade and dialogs carry a title), so an
-            // occasional other untitled one costs a wasted look at an unchanged clipboard.
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> e.packageName == "com.android.systemui" &&
-                (e.className?.toString()?.contains("clipboard", true) == true || (e.text.all { it.isNullOrBlank() } && e.contentDescription.isNullOrBlank()))
-            AccessibilityEvent.TYPE_VIEW_CLICKED, AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED, AccessibilityEvent.TYPE_ANNOUNCEMENT -> {
-                val words = (e.text.joinToString(" ") + " " + (e.contentDescription ?: "")).lowercase()
-                words.length < 80 && copyWords.any { words.contains(it) }
+        // Looking at the clipboard takes the keyboard away from whatever is being typed into for
+        // a moment, and Android announces the look with a toast if the clipboard is new. So
+        // this has to be right about a copy having happened, not merely suspicious.
+        val why = when (e.eventType) {
+            // Android 13+ shows a clipboard preview from the system UI whenever anything is copied.
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> if (Build.VERSION.SDK_INT >= 33 && e.packageName == "com.android.systemui" &&
+                (e.className?.toString()?.contains("clipboard", true) == true || isClipboardPreview(e))) "copy preview" else null
+            // A "Copy" button, or the system saying "Copied".
+            AccessibilityEvent.TYPE_VIEW_CLICKED -> if (saysCopy(e)) "tap in ${e.packageName}" else null
+            AccessibilityEvent.TYPE_ANNOUNCEMENT -> if (saysCopy(e)) "announcement by ${e.packageName}" else null
+            // Toasts arrive as this, and so does every notification. A notification that has
+            // the word "copy" in it is somebody's message, not a copy.
+            AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED -> if (e.parcelableData !is android.app.Notification && saysCopy(e)) "toast by ${e.packageName}" else null
+            else -> null
+        } ?: return
+        // What this app put there itself (the computer's clipboard arriving) is not news.
+        if (SystemClock.elapsedRealtime() - Clip.selfSetAt < 3000) return
+        probeClipboard(why)
+    }
+
+    private fun saysCopy(e: AccessibilityEvent): Boolean {
+        val words = (e.text.joinToString(" ") + " " + (e.contentDescription ?: "")).trim().lowercase()
+        return words.length in 3..60 && copyWords.containsMatchIn(words)
+    }
+
+    /**
+     * Whether a system UI window that just appeared is the clipboard preview. Other system
+     * windows come and go all the time (volume, screenshots, the edge of the shade), so the
+     * window is asked what it holds: the preview's views are all named clipboard-something.
+     */
+    private fun isClipboardPreview(e: AccessibilityEvent): Boolean {
+        val root = try { e.source } catch (x: Exception) { null } ?: return false
+        var seen = 0
+        fun look(n: AccessibilityNodeInfo, depth: Int): Boolean {
+            if (n.viewIdResourceName?.contains("clipboard", true) == true || n.className?.toString()?.contains("clipboard", true) == true) return true
+            if (depth >= 4) return false
+            for (i in 0 until n.childCount) {
+                if (++seen > 40) return false
+                val c = try { n.getChild(i) } catch (x: Exception) { null } ?: continue
+                if (look(c, depth + 1)) return true
             }
-            else -> false
+            return false
         }
-        if (likelyCopy) probeClipboard()
+        return try { look(root, 0) } catch (x: Exception) { false }
     }
 
     /** Puts up an invisible window, which makes this app the focused one for a moment, and reads the clipboard there. */
-    private fun probeClipboard() {
+    private fun probeClipboard(why: String) {
         val now = SystemClock.elapsedRealtime()
         if (now - lastClipProbe < 600 || Hub.upPeers().isEmpty()) return
         lastClipProbe = now
@@ -77,6 +110,7 @@ class ControlService : AccessibilityService() {
                     if (hasWindowFocus && !done) {
                         done = true
                         val r = try { Clip.readAndSend(this@ControlService, false) } catch (e: Exception) { "$e" }
+                        Clip.report("Looked at the clipboard ($why): $r")
                         post { try { wm.removeView(this) } catch (e: Exception) {} }
                     }
                 }

@@ -9,6 +9,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.service.quicksettings.TileService
 import android.widget.Toast
 
@@ -17,15 +18,29 @@ object Clip {
     @Volatile private var lastRemote: String? = null
     @Volatile private var lastSent: String? = null
 
+    /** When this app last put something on the clipboard itself (elapsedRealtime). */
+    @Volatile var selfSetAt = 0L
+        private set
+
     fun onRemote(peer: String, text: String) {
         if (text.isEmpty() || !Hub.allowed(peer, "clipboard")) return
         lastRemote = text
-        Hub.main.post {
-            try {
-                val cm = Hub.app.getSystemService(ClipboardManager::class.java)
-                cm.setPrimaryClip(ClipData.newPlainText("Dragline", text))
-            } catch (e: Exception) {}
-        }
+        Hub.main.post { try { setOwn(Hub.app, text) } catch (e: Exception) {} }
+    }
+
+    /**
+     * Puts text on the clipboard and remembers having done so: Android shows its "copied"
+     * preview for this too, and that must not be taken for the user copying something.
+     */
+    fun setOwn(ctx: Context, text: String) {
+        selfSetAt = SystemClock.elapsedRealtime()
+        ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Dragline", text))
+    }
+
+    /** One line in the computer's log about why the clipboard was looked at; never its contents. */
+    fun report(line: String) {
+        android.util.Log.i("dragline", line)
+        for (p in Hub.upPeers()) Hub.send(p.id, jo("t" to "log", "text" to line), null, 0, 60)
     }
 
     /**

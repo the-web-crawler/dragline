@@ -294,6 +294,7 @@ impl App {
         for p in self.node.peers() {
             if p.up && self.sends(&p.id, "clipboard") {
                 if let Some(peer) = self.node.peer(&p.id) {
+                    tracing::info!("clipboard to {}: {} bytes", p.name, text.len());
                     let _ = peer.send(&Msg::new("clip.set").with("text", text.clone()), Class::ttl(60));
                 }
             }
@@ -489,11 +490,18 @@ impl App {
                 drop(g);
                 self.emit(json!({ "ev": "battery", "peer": peer_id, "level": msg.i64("level"), "charging": msg.bool("charging") }));
             }
+            // The phone explaining itself, for the log here.
+            "log" => {
+                if let Some(text) = msg.str("text") {
+                    tracing::info!("{}: {}", self.peer_name(&peer_id), text.chars().take(300).collect::<String>());
+                }
+            }
             "clip.set" => {
                 if !self.allowed(&peer_id, "clipboard") {
                     return;
                 }
                 if let (Some(text), Some(c)) = (msg.str("text"), self.clip.lock().unwrap().as_ref()) {
+                    tracing::info!("clipboard from {}: {} bytes", self.peer_name(&peer_id), text.len());
                     if text.len() <= crate::clip::MAX_TEXT {
                         c.set(text.to_string());
                     }

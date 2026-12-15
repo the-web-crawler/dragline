@@ -217,7 +217,7 @@ object Hub : Core.Callback {
             for (k in ALLOW_KEYS) allow.put(k, rec.optJSONObject("allow")?.optBoolean(k, true) ?: true)
             for (k in SEND_KEYS) sendMap.put(k, rec.optJSONObject("send")?.optBoolean(k, true) ?: true)
             send(id, jo(
-                "t" to "info", "name" to deviceName, "kind" to "phone", "version" to BuildConfig.VERSION_NAME,
+                "t" to "info", "name" to deviceName, "kind" to "phone", "version" to BuildConfig.VERSION_NAME, "build" to BuildConfig.BUILD,
                 "os" to "Android ${Build.VERSION.RELEASE}", "model" to "${Build.MANUFACTURER} ${Build.MODEL}",
                 "features" to JSONArray(listOf("clipboard", "notifications", "sms", "calls", "contacts", "contactedit", "files", "screen", "control", "ring", "open", "vp8")),
                 "battery" to b.first, "charging" to b.second, "sims" to Sms.sims(), "perms" to Perms.map(app),

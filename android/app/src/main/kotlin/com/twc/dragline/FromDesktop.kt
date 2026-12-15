@@ -131,7 +131,7 @@ class FromDesktopReceiver : BroadcastReceiver() {
             FromDesktop.ACTION_COPY -> {
                 val text = intent.getStringExtra("text") ?: return
                 try {
-                    ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Dragline", text))
+                    Clip.setOwn(ctx, text)
                     Toast.makeText(ctx.applicationContext, "Copied", Toast.LENGTH_SHORT).show()
                 } catch (e: Exception) {}
             }

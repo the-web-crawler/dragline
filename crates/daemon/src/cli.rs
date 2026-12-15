@@ -169,7 +169,8 @@ pub fn run(cmd: Cmd) -> Result<()> {
             }
             for p in peers {
                 let battery = p["battery"].as_i64().map(|b| format!(", battery {b}%{}", if p["charging"] == true { " (charging)" } else { "" })).unwrap_or_default();
-                println!("{}: {}{}", p["name"].as_str().unwrap_or("?"), link_text(&p), battery);
+                let build = p["info"]["build"].as_str().map(|b| format!(", app built {b}")).unwrap_or_default();
+                println!("{}: {}{}{}", p["name"].as_str().unwrap_or("?"), link_text(&p), battery, build);
             }
             Ok(())
         }
@@ -325,12 +326,45 @@ fn service(action: &str) -> Result<()> {
     Ok(())
 }
 
+/// The desktop session's variables that this process lacks. The daemon is usually
+/// started by the service manager before the compositor is up, so it has no display of
+/// its own to hand to a window it opens; the session publishes them to the service
+/// manager later, and failing that the compositor's socket can be found by looking.
+fn session_env() -> Vec<(String, String)> {
+    const NAMES: [&str; 6] = ["WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "SWAYSOCK", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE"];
+    let missing: Vec<&str> = NAMES.iter().copied().filter(|n| std::env::var_os(n).is_none()).collect();
+    let mut found: Vec<(String, String)> = Vec::new();
+    if missing.is_empty() {
+        return found;
+    }
+    if let Ok(out) = std::process::Command::new("systemctl").args(["--user", "show-environment"]).output() {
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            match line.split_once('=') {
+                // Values with unusual characters come shell-quoted; none of these should be.
+                Some((k, v)) if missing.contains(&k) && !v.is_empty() && !v.starts_with("$'") => found.push((k.into(), v.into())),
+                _ => {}
+            }
+        }
+    }
+    if missing.contains(&"WAYLAND_DISPLAY") && !found.iter().any(|(k, _)| k == "WAYLAND_DISPLAY") {
+        if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+            let mut names: Vec<String> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("wayland-") && !n.ends_with(".lock")).collect();
+            names.sort();
+            if let Some(n) = names.into_iter().find(|n| std::os::unix::net::UnixStream::connect(std::path::Path::new(&dir).join(n)).is_ok()) {
+                found.push(("WAYLAND_DISPLAY".into(), n));
+            }
+        }
+    }
+    found
+}
+
 /// Opens `url` in Dragline's own window when a Chromium-family browser is installed
 /// (and `window` is on), otherwise in the default browser. The window has its own
 /// browser profile under the config directory, so it keeps its login and nothing else.
 pub fn launch(url: &str, window: bool) -> bool {
     use std::process::{Command, Stdio};
-    let quiet = |c: &mut Command| c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok();
+    let session = session_env();
+    let quiet = |c: &mut Command| c.envs(session.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok();
     if window {
         let profile = config::config_dir().join("window");
         for bin in ["google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "brave-browser", "microsoft-edge-stable", "vivaldi-stable"] {

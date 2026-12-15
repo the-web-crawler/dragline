@@ -23,13 +23,14 @@ import org.json.JSONObject
  * its owner switched the terminal on for this phone.
  *
  * The screen itself is xterm.js in a web view (assets/term); this class carries bytes
- * between it and the desktop. Keys and output travel on the reliable lane, so a network
+ * between it and the desktop. The on-screen keyboard types through [TermView] instead of
+ * the page. Keys and output travel on the reliable lane, so a network
  * change in the middle of a command loses nothing: it catches up when the link is back.
  */
 class TermActivity : Activity() {
     private lateinit var look: Look
     private lateinit var peer: String
-    private lateinit var web: WebView
+    private lateinit var web: TermView
     private lateinit var status: TextView
     private lateinit var ctrl: TextView
     private lateinit var alt: TextView
@@ -71,7 +72,7 @@ class TermActivity : Activity() {
         head.add(barKey("Close", ink) { askClose() }, WRAP, left = 4)
         root.add(head)
 
-        web = WebView(this).apply {
+        web = TermView(this).apply {
             setBackgroundColor(bg)
             settings.javaScriptEnabled = true
             settings.allowContentAccess = false
@@ -80,13 +81,15 @@ class TermActivity : Activity() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest) = true
             }
             addJavascriptInterface(Bridge(), "Android")
+            onTyped = { text -> js("typed('${Base64.encodeToString(text.toByteArray(), Base64.NO_WRAP)}')") }
+            armed = { ctrlOn || altOn }
             overScrollMode = View.OVER_SCROLL_NEVER
         }
         root.add(web, FILL, 0, 1f)
 
         // Keys a phone keyboard does not have.
         val keys = look.row().apply { setPadding(look.dp(6), look.dp(4), look.dp(6), look.dp(6)) }
-        fun k(label: String, name: String) = keys.add(barKey(label, ink) { js("key(${JSONObject.quote(name)})") }, WRAP, left = 4)
+        fun k(label: String, name: String) = keys.add(barKey(label, ink) { web.forget(); js("key(${JSONObject.quote(name)})") }, WRAP, left = 4)
         k("Esc", "esc"); k("Tab", "tab")
         ctrl = barKey("Ctrl", ink) { ctrlOn = !ctrlOn; showMods(); js("mod('ctrl', $ctrlOn)") }
         alt = barKey("Alt", ink) { altOn = !altOn; showMods(); js("mod('alt', $altOn)") }
@@ -97,6 +100,7 @@ class TermActivity : Activity() {
         keys.add(barKey("Paste", ink) {
             val clip = (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).primaryClip
             val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+            web.forget()
             if (text.isNotEmpty()) js("paste('${Base64.encodeToString(text.toByteArray(), Base64.NO_WRAP)}')")
         }, WRAP, left = 4)
         root.add(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(keys) })
