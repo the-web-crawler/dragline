@@ -1,0 +1,11 @@
+[Unit]
+Description=Dragline: phone and computer, connected
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/dragline daemon
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

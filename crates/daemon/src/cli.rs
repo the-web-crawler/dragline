@@ -297,8 +297,23 @@ fn service(action: &str) -> Result<()> {
     let entry = data.join("applications/dragline.desktop");
     let icon = data.join("icons/hicolor/scalable/apps/dragline.svg");
     let systemctl = |args: &[&str]| std::process::Command::new("systemctl").arg("--user").args(args).status().map(|s| s.success()).unwrap_or(false);
+    // The .deb brings its own unit, launcher entry and icon; only the unit needs enabling.
+    let packaged = exe == std::path::Path::new("/usr/bin/dragline") && std::path::Path::new("/usr/lib/systemd/user/dragline.service").exists();
     match action {
         "print" => print!("{unit}"),
+        "install" if packaged => {
+            // Copies left by an earlier install from source would win over the package's.
+            for p in [&path, &entry, &icon] {
+                let _ = std::fs::remove_file(p);
+            }
+            systemctl(&["daemon-reload"]);
+            systemctl(&["reenable", "dragline.service"]);
+            if systemctl(&["restart", "dragline.service"]) {
+                println!("Started. Dragline now starts when you log in and shows in the tray.\nLogs: journalctl --user -u dragline -f");
+            } else {
+                println!("Could not start it. Try: systemctl --user enable --now dragline");
+            }
+        }
         "install" => {
             for (p, text) in [(&path, unit.as_str()), (&entry, desktop.as_str()), (&icon, include_str!("../web/icon.svg"))] {
                 std::fs::create_dir_all(p.parent().unwrap())?;

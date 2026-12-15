@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Dragline
+GenericName=Phone link
+Comment=Messages, calls, notifications, files and screen of your phone
+Exec=/usr/bin/dragline open
+Icon=dragline
+Terminal=false
+Categories=Network;Utility;
+Keywords=phone;android;sms;clipboard;notifications;
+StartupNotify=false
