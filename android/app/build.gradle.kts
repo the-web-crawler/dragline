@@ -1,4 +1,5 @@
 import java.time.LocalDateTime
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Properties
 
@@ -19,13 +20,15 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.twc.dragline"
+        applicationId = "com.arachnida_apps.twc.dragline"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
         // When this APK was built, so the computer can say which build a phone is running.
-        buildConfigField("String", "BUILD", "\"${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))}\"")
+        // SOURCE_DATE_EPOCH fixes it, so that others can rebuild a release byte for byte.
+        val built = System.getenv("SOURCE_DATE_EPOCH")?.let { LocalDateTime.ofEpochSecond(it.toLong(), 0, ZoneOffset.UTC) } ?: LocalDateTime.now()
+        buildConfigField("String", "BUILD", "\"${built.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))}\"")
     }
 
     signingConfigs {
@@ -57,6 +60,8 @@ android {
 
     buildFeatures { buildConfig = true }
     packaging { jniLibs { useLegacyPackaging = false } }
+    // An encrypted list of dependencies that only Google can read; F-Droid rejects it.
+    dependenciesInfo { includeInApk = false; includeInBundle = false }
     lint { abortOnError = false; checkReleaseBuilds = false }
 }
 

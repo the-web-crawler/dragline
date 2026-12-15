@@ -1,0 +1,14 @@
+Dragline links your phone to a Linux desktop. It needs the Dragline program on the computer, which is free software from the same project.
+
+* Shared clipboard
+* Read and send text messages from the computer
+* Answer, decline and dial calls from the computer
+* Notifications mirrored, with their actions and replies
+* Use the phone as a trackpad and keyboard
+* Browse and transfer files in both directions
+* See and control each device's screen from the other
+* A terminal on the computer (off until you switch it on)
+
+Every feature has its own switch per direction, and Android permissions are only needed for the features you use.
+
+The connection moves between USB, local network, Tailscale and an optional relay you run yourself, and resumes where it left off. Traffic is end-to-end encrypted between paired devices. There is no account, no cloud service and no tracking.

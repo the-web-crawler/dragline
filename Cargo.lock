@@ -599,7 +599,7 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
 name = "dragline"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -630,7 +630,7 @@ dependencies = [
 
 [[package]]
 name = "dragline-android"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "android_logger",
  "anyhow",
@@ -646,7 +646,7 @@ dependencies = [
 
 [[package]]
 name = "dragline-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -667,7 +667,7 @@ dependencies = [
 
 [[package]]
 name = "dragline-relay"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "dragline-core",

@@ -1,0 +1,3 @@
+* New app ID: uninstall the old Dragline first, then pair again
+* Terminal: word suggestions and swipe typing now work
+* Clipboard: copies are recognised more reliably, with fewer false alarms
